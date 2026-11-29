@@ -162,6 +162,55 @@ def procesar(ruta: Path, ensayo: bool, evento: Callable[[str, object], None], co
             ruta.unlink(missing_ok=True)            # la copia de la pantalla ya está en el bucket
 
 
+def leer_estado(ensayo: bool) -> dict:
+    """Todo lo que la pantalla muestra, leído del estado del entorno en paralelo (solo lectura): el registro
+    y los resumen.json y medicion.json de los meses procesados."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pandas as pd
+    with ThreadPoolExecutor(3) as ex:
+        reg = ex.submit(gcp.registro, ensayo)
+        resumenes = ex.submit(gcp.leer_jsons_bucket, 'produccion/meses/*/resumen.json', ensayo)
+        mediciones = ex.submit(gcp.leer_jsons_bucket, 'produccion/meses/*/medicion.json', ensayo)
+        reg, resumenes, mediciones = reg.result(), resumenes.result(), mediciones.result()
+    series = pd.DataFrame([{'mes': r.get('mes'), 'estado': r.get('estado'), 'estrategia': r.get('estrategia'),
+                            'minutos': (r.get('tiempos', {}).get('total_segundos') or float('nan')) / 60}
+                           for r in resumenes if r.get('mes')])
+    medicion = pd.DataFrame([{'mes': m.get('mes'), 'usada': m.get('usada'), **f}
+                             for m in mediciones for f in m.get('filas', [])])
+    ultimo = (reg or {}).get('ultimo_mes')
+    resumen = next((r for r in resumenes if str(r.get('mes')) == str(ultimo)), None)
+    return {'registro': reg, 'series': series if len(series) else None,
+            'medicion': medicion if len(medicion) else None, 'resumen': resumen}
+
+
+def kpis(estado: dict, oficial: str) -> dict:
+    """Números de la fila de arriba. Todo sale del estado: nada se recalcula."""
+    reg, series, medicion, resumen = (estado.get(k) for k in ('registro', 'series', 'medicion', 'resumen'))
+    reg = reg or {}
+    ultimo = reg.get('ultimo_mes')
+    procesado = reg.get('procesados', {}).get(str(ultimo), {}) if ultimo else {}
+    fila = None
+    if series is not None and len(series) and ultimo is not None:
+        coinciden = series[series.mes.astype(str) == str(ultimo)]
+        fila = coinciden.iloc[-1] if len(coinciden) else None
+    ganancia, medidos = None, 0
+    if medicion is not None and len(medicion):
+        of = medicion[medicion.estrategia == oficial]
+        ganancia, medidos = (float(of.ganancia.sum()), int(of.mes.nunique())) if len(of) else (None, 0)
+    minutos = (resumen or {}).get('tiempos', {}).get('total_segundos')
+    minutos = minutos / 60 if minutos else (float(fila.minutos) if fila is not None and 'minutos' in fila else None)
+    return {'ultimo_mes': ultimo, 'estado': procesado.get('estado'),
+            'estrategia': (resumen or {}).get('estrategia') or (fila.estrategia if fila is not None else None),
+            'ganancia_oficial': ganancia, 'meses_medidos': medidos, 'minutos': minutos}
+
+
+def linea_de_tiempo(reg: dict | None) -> list[tuple[str, str]]:
+    """(mes, estado) de los meses procesados, en orden."""
+    return [(m, v.get('estado', '')) for m, v in sorted((reg or {}).get('procesados', {}).items())
+            if re.fullmatch(r'\d{6}', m)]
+
+
 def meses_del_registro(reg: dict | None) -> list[dict]:
     """Tabla para la pantalla: meses procesados y archivos rechazados."""
     if not reg:

@@ -11,11 +11,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import archivos
+from . import archivos, paleta
 from .medicion import curvas as calcular_curvas
 
-COLOR = {'verde': '#1a7f37', 'amarillo': '#b8860b', 'rojo': '#cf222e', 'gris': '#6e7781'}
-SERIE = ['#2a78d6', '#eb6834', '#1baf7a', '#9d4edd', '#6e7781']
+COLOR = paleta.SEMAFORO
+SERIE = paleta.SERIES
+COLOR_ESTADO = {'ok': 'verde', 'alerta': 'amarillo', 'rechazado': 'gris'}   # el resto (roto, error) en rojo
 
 
 def _e(x) -> str:
@@ -189,6 +190,60 @@ def _seccion_curvas(curvas: pd.DataFrame, ref2019: pd.DataFrame | None, corte: f
     return partes
 
 
+def ultimo_mes_procesado(registro: dict, meses_con_resumen: list[int]):
+    """El reporte se genera ANTES de que el mes quede marcado en el registro (el registro se actualiza
+    cuando la salida y el reporte ya están escritos): el mes en curso ya tiene su resumen."""
+    candidatos = [m for m in [registro.get('ultimo_mes'), *meses_con_resumen] if m]
+    return max(int(m) for m in candidatos) if candidatos else '—'
+
+
+def _rango(meses: list) -> str:
+    if not meses:
+        return '—'
+    return f'{meses[0]}–{meses[-1]} ({len(meses)} meses)' if len(meses) > 1 else str(meses[0])
+
+
+def _tabla_estrategias(ultimo: dict, cat: dict, cfg: dict) -> str:
+    """Cómo corrió cada estrategia, en lenguaje de negocio, con las cuatro (también E1 y las que fallaron)."""
+    info, probs, usada = ultimo.get('info_estrategias', {}), ultimo.get('probabilidades', {}), ultimo.get('estrategia')
+    fallas = {a['detalle'].split(':', 1)[0]: a['detalle'].split(':', 1)[1].strip()
+              for a in ultimo.get('alertas', []) if a.get('codigo') == 'estrategia_fallida' and ':' in a['detalle']}
+    meses_cat, semillas_cat = cat.get('meses_entrenamiento', []), len(cat.get('semillas', []))
+    filas = []
+    for n in cfg['produccion']['estrategias']:
+        i = info.get(n, {})
+        fila = {'Estrategia': _e(n), 'Rol': '', 'Modelo': '', 'Meses de entrenamiento': '', 'Semillas': '',
+                'Filas de entrenamiento': '', 'Detalle': ''}
+        if n == 'E1':
+            fila.update({'Modelo': f'catálogo {_e(cat.get("version", "—"))} (entrenado con 2019), sin cambios',
+                         'Meses de entrenamiento': _rango(meses_cat), 'Semillas': semillas_cat,
+                         'Filas de entrenamiento': _miles(cat.get('filas'))})
+        elif n == 'E2':
+            origen = str(i.get('origen', ''))
+            modelo = {'entrenado': 'reentrenado este mes', 'reutilizado': 'reentrenado este mes (mes reprocesado)',
+                      'cortado': 'reentreno cortado por tiempo'}.get(origen, origen.replace('modelo de', 'modelo reentrenado en'))
+            detalle = (f'reentreno en {i["segundos"] / 60:.1f} min' if i.get('segundos') else '') or i.get('motivo', '') \
+                or i.get('detalle', '')
+            fila.update({'Modelo': _e(modelo or '—'), 'Meses de entrenamiento': _rango(i.get('meses', [])),
+                         'Semillas': len(i.get('semillas', [])) or '', 'Filas de entrenamiento': _miles(i.get('filas')),
+                         'Detalle': _e(detalle)})
+        elif n == 'E3':
+            fila.update({'Modelo': 'el de E1, con los montos del mes deflactados',
+                         'Meses de entrenamiento': _rango(meses_cat), 'Semillas': semillas_cat,
+                         'Detalle': (f'índice de precios {_num(i["factor"])} (montos divididos por ese valor; '
+                                     f'{i.get("variables")} variables en pesos)') if i.get('factor') else ''})
+        elif n == 'E4':
+            fila.update({'Modelo': 'promedio de ' + _e(' + '.join(i.get('promedia', [])) or '—'),
+                         'Detalle': 'respaldo para meses rotos'})
+        if n not in probs:
+            fila['Rol'] = _badge('rojo', 'falló')
+            fila['Detalle'] = _e(fallas.get(n, 'no corrió'))
+        else:
+            fila['Rol'] = _badge('verde', 'usada') if n == usada else 'alternativa'
+        filas.append(fila)
+    return _tabla(filas)
+
+
 def _leer(rutas) -> dict:
     meses = {}
     for carpeta in sorted((rutas.produccion / 'meses').glob('[0-9]' * 6)):
@@ -303,10 +358,11 @@ def generar(rutas, cfg: dict) -> Path:
     partes = []
     cat = d['catalogo'] or {}
     reg = d['registro']
+    ultimo_mes = ultimo_mes_procesado(reg, lista)
     generado = pd.Timestamp.now('UTC').strftime('%Y-%m-%d %H:%M')
     partes.append(f'<h1>Seguimiento del pipeline de churn</h1><p class="n">Catálogo {_e(cat.get("version", "—"))} · '
                   f'estrategia oficial {_e(cfg["produccion"]["oficial"])} · respaldo {_e(cfg["produccion"]["respaldo"])} · '
-                  f'último mes procesado {_e(reg.get("ultimo_mes", "—"))} · generado {generado} UTC</p>')
+                  f'último mes procesado {_e(ultimo_mes)} · generado {generado} UTC</p>')
 
     filas, sugerencia = _decision(d, cfg)
     partes.append(f'<h2>Para decidir en dos minutos</h2><p class="s">{_e(sugerencia)}</p>' + _tabla(filas))
@@ -342,7 +398,7 @@ def generar(rutas, cfg: dict) -> Path:
 
     # ---- curvas de ganancia (solo informativas: el corte no cambia)
     if cat.get('corte') is not None:
-        partes += _seccion_curvas(curvas, ref2019, cat['corte'], reg.get('ultimo_mes', '—'), cfg)
+        partes += _seccion_curvas(curvas, ref2019, cat['corte'], ultimo_mes, cfg)
 
     # ---- lo que se sabe el mismo día
     partes.append('<h2>Mes a mes: lo que se sabe el mismo día</h2>')
@@ -354,7 +410,7 @@ def generar(rutas, cfg: dict) -> Path:
                             if any(s[f'coincidencia_{n}'] is not None for s in serie)},
                            formato=lambda v: f'{100 * v:.0f}%'))
         partes.append(_tabla([{
-            'Mes': s['mes'], 'Estado': _badge({'ok': 'verde', 'alerta': 'amarillo'}.get(s['estado'], 'rojo'), s['estado']),
+            'Mes': s['mes'], 'Estado': _badge(COLOR_ESTADO.get(s['estado'], 'rojo'), s['estado']),
             'Estrategia': _e(s['estrategia']), 'Clientes': _miles(s['clientes']), 'Nuevos': _miles(s['clientes_nuevos']),
             'Envíos': _miles(s['enviados']), 'Corte': _pct(s['corte'], 2), 'Prob. media': _num(s['prob_media_usada'], 4),
             'PSI scores E1': _num(s['psi_scores_E1']), 'Var. rotas': s['variables_rotas'],
@@ -373,12 +429,13 @@ def generar(rutas, cfg: dict) -> Path:
             {'Estrategia': _e(n), 'Media': _num(v['media'], 4), 'Mediana': _num(v.get('p50'), 4),
              'p90': _num(v.get('p90'), 4), 'p99': _num(v.get('p99'), 4)} for n, v in probs.items()]
             + ([{'Estrategia': f'referencia ({ref.get("mes")})', 'Media': _num(ref.get('media'), 4)}] if ref else [])))
+        partes.append('<p class="n">El nivel de la probabilidad puede ser distinto entre estrategias: E2 se reentrena '
+                      'con los meses recientes y su probabilidad refleja la tasa de bajas de esos meses (en 2020, más '
+                      'baja que en 2019); E1 y E3 conservan la de 2019. El envío se decide por proporción de clientes '
+                      '(el corte), así que el nivel no cambia a quién se le manda: importa el orden.</p>')
+        partes.append('<h3>Cómo corrió cada estrategia</h3>' + _tabla_estrategias(ultimo, cat, cfg))
         partes.append('<h3>Tiempo por etapa</h3>' + _tabla([
             {'Etapa': _e(k), 'Segundos': _num(v, 1)} for k, v in ultimo.get('tiempos', {}).get('etapas', {}).items()]))
-        info = ultimo.get('info_estrategias', {})
-        if info:
-            partes.append('<h3>Cómo corrió cada estrategia</h3>' + _tabla([
-                {'Estrategia': _e(k), 'Detalle': _e(json.dumps(v, ensure_ascii=False))} for k, v in info.items()]))
         dt = ultimo.get('drift_tabla')
         if dt is not None:
             partes.append('<h3>Drift de las 20 variables más importantes (PSI contra el entrenamiento)</h3>' + _tabla([

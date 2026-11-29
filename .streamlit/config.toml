@@ -11,3 +11,26 @@ serverAddress = "localhost"
 
 [client]
 toolbarMode = "minimal"
+
+# Tema oscuro propio. Los colores semánticos (ok, alerta, roto, rechazado, en espera) son los del reporte
+# (src/churn/paleta.py); el acento cambia con el modo desde app/estilo.py (azul ensayo, rojo producción).
+[theme]
+base = "dark"
+primaryColor = "#2a78d6"
+backgroundColor = "#0a0f1c"
+secondaryBackgroundColor = "#131d33"
+textColor = "#e7ecf5"
+borderColor = "#24324f"
+linkColor = "#6aa6ff"
+font = "Inter, 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif"
+codeFont = "'Cascadia Mono', Consolas, ui-monospace, monospace"
+baseRadius = "0.7rem"
+buttonRadius = "0.6rem"
+showWidgetBorder = true
+greenColor = "#1a7f37"
+orangeColor = "#b8860b"
+redColor = "#cf222e"
+blueColor = "#2a78d6"
+grayColor = "#6e7781"
+chartCategoricalColors = ["#2a78d6", "#eb6834", "#1baf7a", "#9d4edd", "#6e7781"]
+dataframeHeaderBackgroundColor = "#0f1729"

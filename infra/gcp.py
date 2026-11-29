@@ -245,10 +245,30 @@ def esperar_ssh(intentos: int = 12, pausa: float = 10) -> bool:
     return False
 
 
-def leer_json_bucket(ruta: str, ensayo: bool) -> dict | None:
-    """Lee un JSON del estado (ruta relativa al bucket del entorno). Solo lectura."""
+def leer_texto_bucket(ruta: str, ensayo: bool) -> str | None:
+    """Lee un archivo de texto del estado (ruta relativa al bucket del entorno). Solo lectura."""
     r = gc('storage', 'cat', f'{bucket(ensayo)}/{ruta}', chequear=False, capturar=True, mostrar=False)
-    return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+    return r.stdout if r.returncode == 0 and r.stdout.strip() else None
+
+
+def leer_json_bucket(ruta: str, ensayo: bool) -> dict | None:
+    texto = leer_texto_bucket(ruta, ensayo)
+    return json.loads(texto) if texto else None
+
+
+def leer_jsons_bucket(patron: str, ensayo: bool) -> list[dict]:
+    """Todos los JSON que coinciden con un comodín (p. ej. produccion/meses/*/resumen.json), en una sola
+    llamada: gcloud los devuelve uno detrás del otro. Solo lectura."""
+    texto, out, i = leer_texto_bucket(patron, ensayo) or '', [], 0
+    decodificador = json.JSONDecoder()
+    while i < len(texto):
+        while i < len(texto) and texto[i].isspace():
+            i += 1
+        if i >= len(texto):
+            break
+        objeto, i = decodificador.raw_decode(texto, i)
+        out.append(objeto)
+    return out
 
 
 def registro(ensayo: bool) -> dict | None:

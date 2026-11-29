@@ -38,11 +38,12 @@ def es_produccion(url: str) -> bool:
 class GcloudFalso:
     """Reemplaza gcp.gc y gcp.ssh. `registros`: lo que devuelve cada lectura sucesiva de registro.json."""
 
-    def __init__(self, estado_vm='TERMINATED', registros=None, resumen=None):
+    def __init__(self, estado_vm='TERMINATED', registros=None, resumen=None, textos=None):
         self.gc_cmds, self.ssh_cmds = [], []
         self.estado = estado_vm
         self.registros = list(registros or [{'ultimo_mes': 202006, 'procesados': {}, 'rechazos': {}}])
         self.resumen = resumen
+        self.textos = textos or {}          # final de la ruta -> contenido (p. ej. 'reporte/series.csv')
 
     def gc(self, *args, **_):
         args = list(args)
@@ -56,6 +57,8 @@ class GcloudFalso:
             salida = self.estado
         elif args[:2] == ['storage', 'cat'] and args[2].endswith('registro.json'):
             salida = json.dumps(self.registros[0] if len(self.registros) == 1 else self.registros.pop(0))
+        elif args[:2] == ['storage', 'cat'] and any(args[2].endswith(k) for k in self.textos):
+            salida = next(v for k, v in self.textos.items() if args[2].endswith(k))
         elif args[:2] == ['storage', 'cat'] and args[2].endswith('resumen.json') and self.resumen:
             salida = json.dumps(self.resumen)
         elif args[:3] == ['compute', 'instances', 'get-guest-attributes']:

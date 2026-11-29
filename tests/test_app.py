@@ -2,6 +2,7 @@
 
 gcloud está reemplazado por GcloudFalso: nada se conecta a la nube.
 """
+import json
 import sys
 
 import pytest
@@ -99,15 +100,104 @@ def test_meses_del_registro():
     assert filas[0]['cuándo (UTC)'] == '2026-12-01 10:00' and 'rechazado' in filas[-1]['estado']
 
 
-@pytest.fixture
-def pantalla(monkeypatch):
+def test_stepper_sigue_las_etapas():
+    import estilo
+    pend = {k: 'pendiente' for k in operacion.ETAPAS}
+    p = estilo.estado_pasos(pend)
+    assert all(v == ('', '') for v in p.values())
+    p = estilo.estado_pasos({**pend, 'vm': 'ya estaba prendida', 'codigo': 'ok', 'subir': 'ok', 'bajando': 'ok',
+                             'procesando': 'en curso'})
+    assert p['vm'] == ('done', 'ya estaba prendida') and p['procesar'] == ('cur', 'procesando el mes')
+    assert p['salida'] == ('', '') and p['reporte'] == ('', '')
+    fin = {**pend, 'vm': 'ok', 'codigo': 'ok', 'subir': 'ok', 'salida': 'ok'}
+    assert all(v[0] == 'done' for v in estilo.estado_pasos(fin, 'alerta', terminado=True).values())
+    rech = estilo.estado_pasos({**pend, 'vm': 'ok', 'codigo': 'ok', 'subir': 'ok', 'procesando': 'rechazado'},
+                               'rechazado', terminado=True)
+    assert rech['procesar'][0] == 'rech' and rech['salida'] == ('', '') and rech['reporte'][0] == 'done'
+    assert estilo.estado_pasos(pend, 'en espera', terminado=True)['procesar'][0] == 'wait'
+    html = estilo.stepper(rech)
+    assert html.count('class="cp-paso') == 6 and 'data-clase="rech"' in html
+
+
+def test_colores_semanticos_son_los_del_reporte():
+    import estilo
+
+    from churn import paleta, reporte
+    assert reporte.COLOR['verde'] == estilo.color_estado('ok') == paleta.VERDE
+    assert reporte.COLOR['amarillo'] == estilo.color_estado('alerta')
+    assert reporte.COLOR['rojo'] == estilo.color_estado('roto')
+    assert estilo.color_estado('rechazado') == paleta.GRIS and estilo.color_estado('en espera') == paleta.AZUL
+    assert reporte.SERIE == paleta.SERIES
+
+
+def test_tarjeta_y_cronometro():
+    import estilo
+    r = operacion.Resultado(archivo='<x>.csv', ensayo=False, estado='rechazado', motivo='nombre <inválido>')
+    html = estilo.tarjeta_resultado(r, 'Este proceso', 'E2')
+    assert '&lt;x&gt;.csv' in html and 'nombre &lt;inválido&gt;' in html and '>producción<' in html   # escapado
+    assert f'--cp-e:{estilo.color_estado("rechazado")}' in html
+    assert estilo.cronometro(13 * 60).count(estilo.paleta.AMBAR) == 1
+    assert 'LÍMITE EXCEDIDO' in estilo.cronometro(16 * 60)
+    a = estilo.alerta_clara({'nivel': 'alerta', 'codigo': 'separador', 'detalle': "';'", 'accion': 'se leyó'})
+    assert 'otro separador' in a and 'Qué hizo el pipeline: se leyó' in a
+
+
+def test_leer_estado_con_comodines(monkeypatch):
+    f = GcloudFalso(registros=[CON_HISTORIA], textos={'meses/*/resumen.json': RESUMENES,
+                                                      'meses/*/medicion.json': MEDICIONES}).instalar(monkeypatch)
+    estado = operacion.leer_estado(ensayo=True)
+    assert list(estado['series'].mes) == [202001, 202002, 202003] and estado['resumen']['mes'] == 202003
+    assert list(estado['series'].minutos.round(1)) == [5.5, 5.0, 5.4]
+    assert set(estado['medicion'].estrategia) == {'E1', 'E2', 'E3', 'E4'}
+    leidos = [c[2] for c in f.gc_cmds if c[:2] == ['storage', 'cat']]
+    assert all(x.startswith(f'{gcp.BUCKET}/ensayo/') for x in leidos) and not escrituras(f.gc_cmds)
+    vacio = GcloudFalso(registros=[ANTES]).instalar(monkeypatch)
+    assert operacion.leer_estado(ensayo=False)['series'] is None and vacio.gc_cmds
+
+
+def test_kpis_salen_del_estado():
+    import io
+
+    import pandas as pd
+    estado = {'registro': {'ultimo_mes': 202002, 'procesados': {'202002': {'estado': 'alerta'}}},
+              'series': pd.read_csv(io.StringIO('mes,estrategia,minutos\n202001,E2,5.5\n202002,E2,5.0\n')),
+              'medicion': pd.read_csv(io.StringIO('mes,estrategia,ganancia\n202001,E2,100\n202001,E1,90\n')),
+              'resumen': None}
+    k = operacion.kpis(estado, 'E2')
+    assert (k['ultimo_mes'], k['estado'], k['estrategia'], k['ganancia_oficial'], k['meses_medidos'],
+            k['minutos']) == (202002, 'alerta', 'E2', 100.0, 1, 5.0)
+    vacio = operacion.kpis({'registro': None, 'series': None, 'medicion': None, 'resumen': None}, 'E2')
+    assert vacio['ultimo_mes'] is None and vacio['ganancia_oficial'] is None
+
+
+CON_HISTORIA = {'ultimo_mes': 202003, 'rechazos': {},
+                'procesados': {'202001': {'estado': 'ok', 'sha256': 'a'}, '202002': {'estado': 'alerta', 'sha256': 'b'},
+                               '202003': {'estado': 'roto', 'sha256': 'c'}}}
+RESUMEN = {'mes': 202003, 'archivo': '202003.csv', 'estado': 'roto', 'estrategia': 'E4', 'enviados': 4153,
+           'clientes': 148313, 'motivo': 'mes roto: estrategia de respaldo', 'tiempos': {'total_segundos': 324.0},
+           'alertas': [{'nivel': 'roto', 'codigo': 'variables_rotas', 'detalle': '33 variables rotas',
+                        'accion': 'mes roto: estrategia de respaldo'}]}
+# gcloud storage cat con comodín devuelve los JSON uno detrás del otro
+RESUMENES = '\n'.join(json.dumps(r) for r in (
+    {'mes': 202001, 'estado': 'ok', 'estrategia': 'E2', 'tiempos': {'total_segundos': 330.0}},
+    {'mes': 202002, 'estado': 'alerta', 'estrategia': 'E2', 'tiempos': {'total_segundos': 300.0}}, RESUMEN))
+MEDICIONES = json.dumps({'mes': 202001, 'usada': 'E2', 'filas': [
+    {'estrategia': n, 'ganancia': g} for n, g in (('E1', 265045000), ('E2', 267245000), ('E3', 261745000),
+                                                   ('E4', 266145000))]})
+
+
+def _pantalla(monkeypatch, **falso):
     pytest.importorskip('streamlit')
     import streamlit as st
     from streamlit.testing.v1 import AppTest
-    GcloudFalso(estado_vm='TERMINATED', registros=[ANTES]).instalar(monkeypatch)
+    GcloudFalso(**falso).instalar(monkeypatch)
     st.cache_data.clear()
-    at = AppTest.from_file(str(RAIZ / 'app' / 'app.py'), default_timeout=30)
-    return at.run()
+    return AppTest.from_file(str(RAIZ / 'app' / 'app.py'), default_timeout=30).run()
+
+
+@pytest.fixture
+def pantalla(monkeypatch):
+    return _pantalla(monkeypatch, estado_vm='TERMINATED', registros=[ANTES])
 
 
 def _textos(at) -> str:
@@ -117,22 +207,42 @@ def _textos(at) -> str:
 def test_pantalla_arranca_en_ensayo(pantalla):
     at = pantalla
     assert not at.exception
-    assert 'MODO ENSAYO' in _textos(at) and at.radio[0].value == 'Ensayo'
+    html = _textos(at)
+    assert 'data-modo="ensayo"' in html and '<small>modo</small>ENSAYO' in html and at.radio[0].value == 'Ensayo'
+    assert 'data-vm="TERMINATED"' in html and 'VM apagada' in html
+    assert '--cp-acento:#2a78d6' in html and '<div class="cp-aviso-prod">' not in html   # acento azul, sin aviso
     assert any(b.label == 'Reiniciar ensayo' for b in at.button)
     assert any(b.label == 'Procesar en ENSAYO' for b in at.button)
-    assert [m.value for m in at.metric if m.label == 'Estado de la VM'] == ['TERMINATED']
+    assert 'data-paso="vm" data-clase="pendiente"' in html                         # stepper en reposo
+    assert '00:00<small> / 15:00</small>' in html
 
 
 def test_pantalla_produccion_pide_confirmacion(pantalla):
     at = pantalla
     at.radio[0].set_value('Producción').run()
-    assert 'MODO ENSAYO' in _textos(at)                          # todavía no cambió
+    assert 'data-modo="ensayo"' in _textos(at)                    # todavía no cambió
     confirmar = next(b for b in at.button if b.label.startswith('Confirmar'))
     assert confirmar.disabled
     at.text_input[0].input('produccion').run()                   # tiene que ser exacto
     assert next(b for b in at.button if b.label.startswith('Confirmar')).disabled
     at.text_input[0].input('PRODUCCION').run()
     next(b for b in at.button if b.label.startswith('Confirmar')).click().run()
-    assert 'MODO PRODUCCIÓN' in _textos(at)
+    html = _textos(at)
+    assert 'data-modo="produccion"' in html and '<small>modo</small>PRODUCCIÓN' in html
+    assert '--cp-acento:#cf222e' in html and '<div class="cp-aviso-prod">' in html   # acento rojo y aviso
     assert not any(b.label == 'Reiniciar ensayo' for b in at.button)
     assert any(b.label == 'Procesar en PRODUCCIÓN' for b in at.button)
+
+
+def test_pantalla_con_historia(monkeypatch):
+    at = _pantalla(monkeypatch, estado_vm='RUNNING', registros=[CON_HISTORIA],
+                   textos={'meses/*/resumen.json': RESUMENES, 'meses/*/medicion.json': MEDICIONES})
+    assert not at.exception
+    html = _textos(at)
+    assert 'VM prendida' in html and '~0,34 USD por hora' in html
+    kpis = html.split('class="cp-kpis"')[1].split('class="cp-seccion"')[0]
+    assert '202003' in kpis and 'ROTO' in kpis and '>E4<' in kpis and '$267,2M' in kpis and '5,4 min' in kpis
+    assert all(f'data-mes="{m}" data-estado="{e}"' in html for m, e in
+               (('202001', 'ok'), ('202002', 'alerta'), ('202003', 'roto')))
+    assert 'data-estado="roto"' in html and 'Llegaron variables rotas' in html     # tarjeta del último mes
+    assert len(at.get('vega_lite_chart')) == 2                                     # ganancia y tiempos

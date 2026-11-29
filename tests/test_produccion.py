@@ -60,6 +60,14 @@ def correr(rutas, cfg):
     return codigo, mensajes
 
 
+def test_ultimo_mes_del_encabezado():
+    from churn.reporte import ultimo_mes_procesado
+    # el reporte del mes en curso se genera antes de marcarlo en el registro
+    assert ultimo_mes_procesado({'ultimo_mes': 202008}, [202007, 202008, 202009]) == 202009
+    assert ultimo_mes_procesado({'ultimo_mes': 202009}, [202008]) == 202009   # p. ej. después de un rechazo
+    assert ultimo_mes_procesado({}, []) == '—'
+
+
 def test_secuencia_normal(mundo):
     rutas, cfg, datos = mundo
     rutas.input.mkdir()
@@ -75,6 +83,13 @@ def test_secuencia_normal(mundo):
     resumen = archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'resumen.json')
     assert resumen['info_estrategias']['E2']['meses'] == [201908, 201909, 201910, 201911]
     assert 0.5 < resumen['info_estrategias']['E3']['factor'] < 2
+    html = (rutas.reporte / 'reporte.html').read_text(encoding='utf-8')
+    assert 'último mes procesado 202001' in html                # no el mes anterior (201912)
+    tabla = html.split('Cómo corrió cada estrategia')[1].split('</table>')[0]
+    assert all(f'<td>{n}</td>' in tabla for n in ('E1', 'E2', 'E3', 'E4'))
+    assert 'catálogo' in tabla and '201908–201911 (4 meses)' in tabla and 'índice de precios' in tabla
+    assert 'promedio de E1 + E2 + E3' in tabla and '>usada<' in tabla and '&quot;' not in tabla   # sin JSON crudo
+    assert 'importa el orden' in html                            # nota sobre el nivel de las probabilidades
 
     codigo, mensajes = correr(rutas, cfg)                       # sin archivo nuevo: no hace nada
     assert codigo == 0 and 'No hay nada para procesar' in mensajes[-1]
@@ -177,6 +192,10 @@ def test_falla_de_una_estrategia(mundo, monkeypatch):
     assert set(salida.estrategia) == {'E4'} and 'prob_E2' not in salida
     resumen = archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'resumen.json')
     assert {'estrategia_fallida', 'estrategia_no_oficial'} <= {a['codigo'] for a in resumen['alertas']}
+    tabla = (rutas.reporte / 'reporte.html').read_text(encoding='utf-8').split('Cómo corrió cada estrategia')[1]
+    fila_e2 = tabla.split('<td>E2</td>')[1].split('</tr>')[0]
+    assert '>falló<' in fila_e2 and 'falla simulada' in fila_e2
+    assert 'promedio de E1 + E3' in tabla
 
 
 def test_corte_duro_de_e2(mundo):
