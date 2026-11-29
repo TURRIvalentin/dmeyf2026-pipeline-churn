@@ -90,6 +90,19 @@ def test_secuencia_normal(mundo):
     assert 'Para decidir en dos minutos' in html and '202003' in html
     assert len(pd.read_csv(rutas.reporte / 'series.csv')) == 3
 
+    # curvas de ganancia: desde los scores guardados, sin tocar el estado
+    assert 'Curvas de ganancia (informativas)' in html and 'Las decisiones se tomaron con 2019' in html
+    assert 'Acumulada 202001' in html and '202001 (millones de $)' in html and 'la última curva posible es la de t−2' in html
+    curvas = pd.read_csv(rutas.reporte / 'curvas.csv')
+    prod = curvas[curvas.origen == 'produccion']
+    assert set(prod.mes) == {202001} and set(prod.estrategia) == {'E1', 'E2', 'E3', 'E4'}
+    en_corte = prod[(prod.fraccion - 0.1).abs() < 1e-9].set_index('estrategia').ganancia
+    medida = {f['estrategia']: f['ganancia'] for f in medicion['filas']}
+    assert en_corte.to_dict() == medida                          # la curva en el corte = la ganancia medida
+    estado_antes = {p: p.read_bytes() for p in (rutas.registro, rutas.estado)}
+    produccion.reporte.generar(rutas, cfg)                       # regenerar el reporte no cambia el estado
+    assert all(p.read_bytes() == b for p, b in estado_antes.items())
+
 
 def test_archivos_invalidos_y_repetidos(mundo):
     rutas, cfg, datos = mundo

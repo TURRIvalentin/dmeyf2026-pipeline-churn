@@ -71,9 +71,11 @@ def enviar(ids: np.ndarray, p: np.ndarray, fraccion: float) -> np.ndarray:
     return out
 
 
-def curva_ganancia(p: np.ndarray, clase: np.ndarray, fracciones: np.ndarray, cfg: dict) -> np.ndarray:
-    """Ganancia al enviar cada fracción de clientes. Solo BAJA+2 suma."""
-    orden = np.argsort(-p, kind='stable')
+def curva_ganancia(p: np.ndarray, clase: np.ndarray, fracciones: np.ndarray, cfg: dict,
+                   ids: np.ndarray | None = None) -> np.ndarray:
+    """Ganancia al enviar cada fracción de clientes. Solo BAJA+2 suma.
+    Con `ids`, los empates se resuelven por cliente, igual que en `enviar`."""
+    orden = np.argsort(-p, kind='stable') if ids is None else np.lexsort((ids, -p))
     g = np.where(np.asarray(clase)[orden] == 'BAJA+2', cfg['acierto'], -cfg['estimulo']).astype('int64')
     acumulada = np.concatenate([[0], np.cumsum(g)])
     return acumulada[np.rint(fracciones * len(p)).astype(int)]

@@ -27,3 +27,18 @@ def medir(scores: pd.DataFrame, clase: np.ndarray, corte: float, cfg: dict) -> l
             'baja2_capturadas': int((baja2 & enviar).sum()), 'enviados': int(enviar.sum()),
         })
     return filas
+
+
+def curvas(scores: pd.DataFrame, clase: np.ndarray, cfg: dict) -> pd.DataFrame:
+    """Curva de ganancia contra corte (fracción de clientes enviados), por estrategia.
+    Los empates se resuelven igual que en `enviar`: el valor en el corte del catálogo es la ganancia medida."""
+    ids = scores.numero_de_cliente.to_numpy()
+    fracciones = modelo.fracciones_de_corte(cfg['corte'])
+    partes = []
+    for col in [c for c in scores.columns if c.startswith('prob_')]:
+        p = scores[col].to_numpy(dtype='float64')
+        if np.isnan(p).all():
+            continue
+        partes.append(pd.DataFrame({'estrategia': col[5:], 'fraccion': fracciones,
+                                    'ganancia': modelo.curva_ganancia(p, clase, fracciones, cfg['ganancia'], ids)}))
+    return pd.concat(partes, ignore_index=True) if partes else pd.DataFrame(columns=['estrategia', 'fraccion', 'ganancia'])

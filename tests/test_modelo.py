@@ -29,6 +29,24 @@ def test_semillerio_se_corta_a_la_hora_limite():
         entrenar.semillerio(d, hp, 5, [1, 2], hora_limite=perf_counter())
 
 
+def test_curvas_coinciden_con_enviar_aun_con_empates():
+    import pandas as pd
+
+    from churn import medicion
+    cfg = config.CFG
+    rng = np.random.default_rng(1)
+    n = 2000
+    ids = rng.permutation(np.arange(10_000, 10_000 + n))
+    p = rng.choice([0.1, 0.2, 0.3, 0.9], size=n)                # muchos empates
+    clase = rng.choice(np.array(['BAJA+2', 'CONTINUA'], dtype=object), size=n, p=[0.05, 0.95])
+    curvas = medicion.curvas(pd.DataFrame({'numero_de_cliente': ids, 'prob_E1': p, 'prob_E2': p[::-1]}), clase, cfg)
+    assert set(curvas.estrategia) == {'E1', 'E2'}
+    valor = np.where(clase == 'BAJA+2', cfg['ganancia']['acierto'], -cfg['ganancia']['estimulo'])
+    for f in (0.01, 0.028, 0.05):
+        en_curva = curvas.query('estrategia == "E1"').set_index('fraccion').ganancia.loc[round(f, 6)]
+        assert en_curva == valor[modelo.enviar(ids, p, f).astype(bool)].sum()
+
+
 def test_calibrar():
     p = np.array([0.01, 0.5, 0.99])
     q = modelo.calibrar(p, 0.2)

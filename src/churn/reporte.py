@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from . import archivos
+from .medicion import curvas as calcular_curvas
 
 COLOR = {'verde': '#1a7f37', 'amarillo': '#b8860b', 'rojo': '#cf222e', 'gris': '#6e7781'}
 SERIE = ['#2a78d6', '#eb6834', '#1baf7a', '#9d4edd', '#6e7781']
@@ -87,6 +88,105 @@ def _svg(titulo: str, etiquetas: list, series: dict[str, list], unidad: str = ''
                        f'{_e(nombre)}</text>')
     out.append('</svg>')
     return ''.join(out)
+
+
+X_MAX_CURVAS = 0.06   # el gráfico llega al 6% de los clientes (los máximos están muy por debajo); curvas.csv tiene todo
+
+
+def _svg_curvas(titulo: str, curvas: dict[str, tuple[np.ndarray, np.ndarray]], corte: float) -> str:
+    """Ganancia (millones) contra fracción de clientes enviados. Una línea por estrategia, una vertical
+    en el corte del catálogo y un punto en el máximo de cada curva."""
+    curvas = {k: (np.asarray(x, float), np.asarray(y, float) / 1e6) for k, (x, y) in curvas.items() if len(x)}
+    curvas = {k: (x[x <= X_MAX_CURVAS + 1e-9], y[x <= X_MAX_CURVAS + 1e-9]) for k, (x, y) in curvas.items()}
+    curvas = {k: v for k, v in curvas.items() if len(v[0])}
+    if not curvas:
+        return ''
+    ancho, alto, izq, der, arr, aba = 660, 240, 60, 175, 28, 34
+    xs = np.concatenate([x for x, _ in curvas.values()])
+    ys = np.concatenate([y for _, y in curvas.values()])
+    x_lo, x_hi = 0.0, float(xs.max())
+    lo, hi = float(ys.min()), float(ys.max())
+    lo, hi = lo - 0.05 * (hi - lo or 1), hi + 0.08 * (hi - lo or 1)
+    px = lambda v: izq + (ancho - izq - der) * (v - x_lo) / (x_hi - x_lo)  # noqa: E731
+    py = lambda v: arr + (alto - arr - aba) * (1 - (v - lo) / (hi - lo))  # noqa: E731
+    out = [f'<svg viewBox="0 0 {ancho} {alto}" role="img" aria-label="{_e(titulo)}">',
+           f'<text x="{izq}" y="16" class="t">{_e(titulo)}</text>']
+    for v in np.linspace(lo, hi, 4):
+        out.append(f'<line x1="{izq}" x2="{ancho - der}" y1="{py(v):.1f}" y2="{py(v):.1f}" class="g"/>'
+                   f'<text x="{izq - 6}" y="{py(v) + 4:.1f}" class="y">{_e(f"{v:,.0f}")}</text>')
+    for v in np.arange(0, x_hi + 1e-9, 0.01):
+        out.append(f'<text x="{px(v):.1f}" y="{alto - 18}" class="x">{100 * v:.0f}%</text>')
+    out.append(f'<text x="{(izq + ancho - der) / 2:.0f}" y="{alto - 4}" class="x">clientes enviados</text>')
+    out.append(f'<line x1="{px(corte):.1f}" x2="{px(corte):.1f}" y1="{arr}" y2="{alto - aba}" class="r"/>'
+               f'<text x="{px(corte) + 4:.1f}" y="{arr + 10}" class="l">corte {_pct(corte, 2)}</text>')
+    for k, (nombre, (x, y)) in enumerate(curvas.items()):
+        c = SERIE[k % len(SERIE)]
+        out.append(f'<polyline fill="none" stroke="{c}" stroke-width="1.8" points="'
+                   + ' '.join(f'{px(a):.1f},{py(b):.1f}' for a, b in zip(x, y)) + '"/>')
+        i = int(np.argmax(y))
+        out.append(f'<circle cx="{px(x[i]):.1f}" cy="{py(y[i]):.1f}" r="4" fill="{c}" stroke="#fff"/>')
+        out.append(f'<text x="{ancho - der + 8}" y="{arr + 14 + 16 * k}" class="l" fill="{c}">{_e(nombre)}: máx '
+                   f'{y[i]:,.0f}M en {_pct(x[i], 2)}</text>')
+    out.append('</svg>')
+    return ''.join(out)
+
+
+def _curvas(rutas, meses: dict, cfg: dict) -> pd.DataFrame:
+    """Curvas de los meses ya medidos, desde los scores guardados y el target: no reprocesa nada."""
+    partes = []
+    for m in sorted(meses):
+        carpeta = rutas.produccion / 'meses' / str(m)
+        if not meses[m].get('medicion') or not (carpeta / 'scores.parquet').exists():
+            continue
+        scores = pd.read_parquet(carpeta / 'scores.parquet')
+        t = pd.read_parquet(rutas.target / f'{m}.parquet')
+        clase = t.set_index('numero_de_cliente').clase_ternaria.reindex(scores.numero_de_cliente).to_numpy()
+        partes.append(calcular_curvas(scores, clase, cfg).assign(mes=m))
+    return pd.concat(partes, ignore_index=True) if partes else pd.DataFrame(
+        columns=['estrategia', 'fraccion', 'ganancia', 'mes'])
+
+
+def _curvas_2019(rutas) -> pd.DataFrame | None:
+    """Curvas del paso 03 (validación 201908, media de semillas; test 201910 por estrategia), si están."""
+    ruta = rutas.resultados / 'curvas.csv'
+    return pd.read_csv(ruta) if ruta.exists() else None
+
+
+def _seccion_curvas(curvas: pd.DataFrame, ref2019: pd.DataFrame | None, corte: float, ultimo_mes, cfg) -> list[str]:
+    partes = ['<h2>Curvas de ganancia (informativas)</h2>',
+              f'<p class="s">Las decisiones se tomaron con 2019: el corte del catálogo ({_pct(corte, 2)} de los '
+              'clientes) se eligió en la validación de 201908 y no cambia aunque estas curvas muestren otro óptimo.</p>',
+              '<p class="n">Ganancia al enviar a cada fracción de clientes, ordenados por la probabilidad de cada '
+              'estrategia. La línea roja es el corte del catálogo y el punto, el máximo de cada curva. Los gráficos '
+              f'llegan al {100 * X_MAX_CURVAS:.0f}% de los clientes; la curva completa está en curvas.csv. '
+              f'La curva de un mes llega con su target, dos meses después: con el último mes procesado '
+              f'({_e(ultimo_mes)}), la última curva posible es la de t−2.</p>']
+    nombres = cfg['produccion']['estrategias']
+    if curvas.empty:
+        partes.append('<p class="n">Todavía no hay meses con el target completo.</p>')
+    else:
+        meses_c = sorted(curvas.mes.unique())
+        completas = [n for n in nombres if curvas.loc[curvas.estrategia == n, 'mes'].nunique() == len(meses_c)]
+        acum = curvas[curvas.estrategia.isin(completas)].groupby(['estrategia', 'fraccion'], as_index=False).ganancia.sum()
+        partes.append(_svg_curvas(f'Acumulada {meses_c[0]}–{meses_c[-1]} ({len(meses_c)} meses, millones de $)',
+                                  {n: (g.fraccion, g.ganancia) for n in completas
+                                   for g in [acum[acum.estrategia == n]]}, corte))
+        faltan = [n for n in nombres if n not in completas and n in set(curvas.estrategia)]
+        if faltan:
+            partes.append(f'<p class="n">Fuera de la acumulada por no tener todos los meses: {_e(", ".join(faltan))}.</p>')
+        partes.append(f'<p class="n">Última curva disponible: {meses_c[-1]}.</p>')
+        for m in reversed(meses_c):
+            c = curvas[curvas.mes == m]
+            partes.append(_svg_curvas(f'{m} (millones de $)', {n: (g.fraccion, g.ganancia) for n in nombres
+                                                              for g in [c[c.estrategia == n]] if len(g)}, corte))
+    if ref2019 is not None:
+        series = {f'test {n}': (ref2019.fraccion, ref2019[f'test_{n}']) for n in nombres if f'test_{n}' in ref2019}
+        series['validación'] = (ref2019.fraccion, ref2019.validacion_media)
+        partes.append('<h3>Referencia 2019</h3>' + _svg_curvas('2019: validación 201908 y test 201910 (millones de $)',
+                                                               series, corte))
+        partes.append('<p class="n">Validación 201908: promedio de las curvas de las 5 semillas, con la que se eligió '
+                      'el corte. Test 201910: análogos de cada estrategia dentro de 2019 (paso 03).</p>')
+    return partes
 
 
 def _leer(rutas) -> dict:
@@ -190,6 +290,15 @@ def generar(rutas, cfg: dict) -> Path:
     archivos.guardar_csv(pd.DataFrame(serie), rutas.reporte / 'series.csv')
     archivos.guardar_csv(pd.DataFrame(medicion), rutas.reporte / 'medicion.csv')
     archivos.guardar_csv(pd.DataFrame(d['alertas']), rutas.reporte / 'alertas.csv')
+    curvas, ref2019 = _curvas(rutas, meses, cfg), _curvas_2019(rutas)
+    csv_curvas = [curvas.assign(origen='produccion')[['origen', 'mes', 'estrategia', 'fraccion', 'ganancia']]]
+    if ref2019 is not None:
+        largo = ref2019.melt(id_vars='fraccion', var_name='serie', value_name='ganancia')
+        csv_curvas.append(pd.DataFrame({'origen': '2019', 'mes': largo.serie.map(
+            lambda s: 201908 if s == 'validacion_media' else 201910), 'estrategia': largo.serie.str.replace(
+            'test_', '').str.replace('validacion_media', 'validación (media de semillas)'),
+            'fraccion': largo.fraccion, 'ganancia': largo.ganancia}))
+    archivos.guardar_csv(pd.concat(csv_curvas, ignore_index=True), rutas.reporte / 'curvas.csv')
 
     partes = []
     cat = d['catalogo'] or {}
@@ -230,6 +339,10 @@ def generar(rutas, cfg: dict) -> Path:
             for r in medicion]))
     else:
         partes.append('<p class="n">Todavía no hay meses con el target completo.</p>')
+
+    # ---- curvas de ganancia (solo informativas: el corte no cambia)
+    if cat.get('corte') is not None:
+        partes += _seccion_curvas(curvas, ref2019, cat['corte'], reg.get('ultimo_mes', '—'), cfg)
 
     # ---- lo que se sabe el mismo día
     partes.append('<h2>Mes a mes: lo que se sabe el mismo día</h2>')
@@ -284,7 +397,7 @@ def generar(rutas, cfg: dict) -> Path:
             'Detalle': _e(a['detalle']), 'Qué hizo': _e(a['accion'])} for a in reversed(d['alertas'])]))
     else:
         partes.append('<p class="n">Sin alertas.</p>')
-    partes.append('<p class="n">Datos: series.csv, medicion.csv y alertas.csv, junto a este archivo.</p>')
+    partes.append('<p class="n">Datos: series.csv, medicion.csv, curvas.csv y alertas.csv, junto a este archivo.</p>')
 
     estilo = ('body{font-family:system-ui,Arial,sans-serif;margin:24px auto;max-width:1100px;padding:0 16px;color:#1f2328}'
               'table{border-collapse:collapse;margin:8px 0 18px;font-size:13px}th,td{border:1px solid #d0d7de;'
