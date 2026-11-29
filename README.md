@@ -48,6 +48,7 @@ pip install -r requirements.txt     # Python 3.11 o superior
 #   https://storage.googleapis.com/open-courses/dmeyf2026-9c6f/competencia_02_crudo.csv.gz
 python entrenamiento/01_preparar_datos.py   # historia por mes, target y celdas rotas de 2019
 python entrenamiento/02_optimizar.py        # bayesiana (Optuna); si se corta, sigue donde quedó
+python entrenamiento/02b_elegir.py          # hiperparámetros con la regla de tiempo (docs/regla_tiempo.md)
 python entrenamiento/03_evaluar.py          # corte en 201908; E1-E4 comparadas en 201910
 python entrenamiento/04_modelo_final.py     # reentreno 201901-201910 y catálogo vNNN
 python -m pytest
@@ -119,7 +120,8 @@ marca como procesado cuando la salida y el reporte quedaron escritos.
 | Probabilidad NaN o fuera de [0, 1] | queda en 0 (no se envía) o se recorta, y avisa |
 | Falla una estrategia | sigue con las demás y usa la siguiente según `orden_si_falla` |
 | Falla inesperada del pipeline | sale igual una lista de emergencia con E1 y el error queda en el log y en el reporte |
-| No queda tiempo para reentrenar | E2 usa el modelo del mes anterior y avisa |
+| No queda tiempo para reentrenar (minuto 8) | E2 usa el modelo del mes anterior y avisa |
+| E2 sigue entrenando en el minuto 10 | el entrenamiento se corta, E2 queda como fallida y el mes sale con E4 (E1 + E3) o E1, marcado en la salida, la alerta `e2_cortado` y el reporte |
 
 - **Log:** las alertas van a `produccion/alertas.jsonl` (una línea por alerta: qué se detectó y qué
   hizo el pipeline) y al reporte.
@@ -145,6 +147,9 @@ Se publica en un bucket privado. Para darle acceso a alguien:
 
 - **Uso de los datos:** todo se define con 2019. Los meses de 2020 solo entran como meses de
   producción, para reentrenar y medir.
+- **Hiperparámetros elegidos por tiempo:** la combinación de intento de la bayesiana y semillas de
+  E2 (5, 3 o 2) con mejor AUC de validación entre las que hacen entrar a E2 en 6 minutos medidos en
+  la VM ([docs/regla_tiempo.md](docs/regla_tiempo.md)). La regla se fijó antes de correr el test.
 - **20% de las CONTINUA:** se entrena con todas las BAJA y el 20% de las CONTINUA, para que
   reentrenar entre en 15 minutos. La probabilidad se corrige después y el corte es una proporción
   de clientes.

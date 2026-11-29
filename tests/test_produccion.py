@@ -160,6 +160,22 @@ def test_falla_de_una_estrategia(mundo, monkeypatch):
     assert {'estrategia_fallida', 'estrategia_no_oficial'} <= {a['codigo'] for a in resumen['alertas']}
 
 
+def test_corte_duro_de_e2(mundo):
+    rutas, cfg, datos = mundo
+    rutas.input.mkdir()
+    cfg['produccion']['e2_minuto_corte'] = 0          # la hora límite ya pasó al empezar a reentrenar
+    escribir(datos[202001], rutas.input / '202001.csv')
+    assert correr(rutas, cfg)[0] == 0
+    salida = pd.read_csv(rutas.output / 'churn_202001.csv')
+    assert set(salida.estrategia) == {'E4'} and 'prob_E2' not in salida
+    resumen = archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'resumen.json')
+    assert {'e2_cortado', 'estrategia_fallida', 'estrategia_no_oficial'} <= {a['codigo'] for a in resumen['alertas']}
+    assert resumen['info_estrategias']['E2']['origen'] == 'cortado'
+    assert resumen['info_estrategias']['E4']['promedia'] == ['E1', 'E3']
+    assert not (rutas.produccion / 'modelos_e2' / '202001').exists()   # el modelo a medias no se guarda
+    assert 'e2_cortado' in (rutas.reporte / 'reporte.html').read_text(encoding='utf-8')
+
+
 def test_error_inesperado_deja_salida_de_emergencia(mundo, monkeypatch):
     rutas, cfg, datos = mundo
     rutas.input.mkdir()

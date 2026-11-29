@@ -11,6 +11,8 @@
 
 Sale: datos/resultados/evaluacion.json y las curvas en datos/resultados/curvas.csv.
 """
+from time import perf_counter
+
 import numpy as np
 import pandas as pd
 
@@ -20,9 +22,10 @@ from churn import archivos, catalogo, entrenar, fe, modelo, precios
 cfg = c.CFG
 me, semillas = cfg['meses'], cfg['modelo']['semillas']
 fraccion = cfg['modelo']['fraccion_continua']
-bo = archivos.leer_json(c.RESULTADOS / 'bayesiana.json')
+bo = archivos.leer_json(c.RESULTADOS / 'eleccion.json')     # hiperparámetros elegidos por la regla de tiempo
 if bo is None:
-    raise SystemExit('Falta la bayesiana: correr antes entrenamiento/02_optimizar.py')
+    raise SystemExit('Falta la elección: correr antes entrenamiento/02_optimizar.py y 02b_elegir.py')
+print(f'hiperparámetros del intento {bo["intento"]} ({bo["arboles"]} árboles), elegido por la regla de tiempo', flush=True)
 hist, variables = c.historia()
 nombres = fe.nombres(variables)
 cortes = modelo.fracciones_de_corte(cfg['corte'])
@@ -30,8 +33,14 @@ g = cfg['ganancia']
 
 
 def modelos_de(meses_train):
+    t0 = perf_counter()
     X, y = hist.entrenamiento(meses_train, fraccion, cfg['bayesiana']['semilla'])
-    return entrenar.semillerio(entrenar.dataset(X, y, nombres), bo['hiperparametros'], bo['arboles'], semillas)
+    d = entrenar.dataset(X, y, nombres)
+    t1 = perf_counter()
+    modelos = entrenar.semillerio(d, bo['hiperparametros'], bo['arboles'], semillas)
+    print(f'{meses_train[0]}-{meses_train[-1]}: {len(X):,} filas | datos {t1 - t0:.0f}s | '
+          f'{len(semillas)} semillas {perf_counter() - t1:.0f}s', flush=True)
+    return modelos
 
 
 # 1. corte en validación

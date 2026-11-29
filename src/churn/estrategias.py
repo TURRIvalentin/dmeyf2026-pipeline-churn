@@ -77,7 +77,7 @@ def _anterior(ctx: Contexto, semillas: list[int]) -> tuple[int, list] | None:
 
 def reentrenar(ctx: Contexto) -> tuple[list[lgb.Booster], dict]:
     p = ctx.cfg['produccion']
-    semillas = ctx.cat.semillas[:p['e2_semillas']]
+    semillas = ctx.cat.semillas[:ctx.cat.meta.get('semillas_e2', p['e2_semillas'])]
     carpeta = Path(ctx.rutas.produccion) / 'modelos_e2' / str(ctx.mes)
     if (modelos := _cargar(carpeta, semillas)) is not None:      # el mes se está reprocesando
         return modelos, archivos.leer_json(carpeta / 'info.json', {}) | {'origen': 'reutilizado'}
@@ -94,10 +94,21 @@ def reentrenar(ctx: Contexto) -> tuple[list[lgb.Booster], dict]:
         ctx.alertas.append(Alerta('alerta', 'e2_sin_reentreno', motivo, f'E2 usó el modelo reentrenado en {previo[0]}'))
         return previo[1], {'origen': f'modelo de {previo[0]}', 'motivo': motivo}
     t0 = perf_counter()
+    # corte duro: a la hora límite el entrenamiento se interrumpe y E2 falla (el mes sale sin E2)
+    hora_limite = t0 + (p['e2_minuto_corte'] - ctx.minutos()) * 60
     X, y = ctx.hist.entrenamiento(ventana, ctx.cat.fraccion, ctx.cfg['bayesiana']['semilla'])
     filas = len(X)
-    modelos = entrenar.semillerio(entrenar.dataset(X, y, ctx.cat.columnas), ctx.cat.meta['hiperparametros'],
-                                  ctx.cat.meta['arboles'], semillas)
+    try:
+        if perf_counter() > hora_limite:
+            raise entrenar.TiempoAgotado('cortado antes del primer árbol')
+        modelos = entrenar.semillerio(entrenar.dataset(X, y, ctx.cat.columnas), ctx.cat.meta['hiperparametros'],
+                                      ctx.cat.meta['arboles'], semillas, hora_limite=hora_limite)
+    except entrenar.TiempoAgotado as e:
+        detalle = f'el reentreno llegó al minuto {p["e2_minuto_corte"]} del mes ({e})'
+        ctx.info['E2'] = {'origen': 'cortado', 'meses': ventana, 'filas': filas, 'detalle': detalle}
+        ctx.alertas.append(Alerta('alerta', 'e2_cortado', detalle,
+                                  'E2 se interrumpió y se descartó; el mes sale con la siguiente de orden_si_falla'))
+        raise
     del X
     for s, m in zip(semillas, modelos):
         with archivos.escritura_atomica(carpeta / f'lgbm_{s}.txt') as tmp:
@@ -109,7 +120,7 @@ def reentrenar(ctx: Contexto) -> tuple[list[lgb.Booster], dict]:
 
 
 def e2(ctx: Contexto, previas: dict) -> np.ndarray:
-    modelos, info = reentrenar(ctx)
+    modelos, info = reentrenar(ctx)      # TiempoAgotado sale como falla de E2 (ver produccion.py)
     ctx.info['E2'] = info
     return catalogo.predecir(modelos, ctx.X, ctx.cat.fraccion)
 

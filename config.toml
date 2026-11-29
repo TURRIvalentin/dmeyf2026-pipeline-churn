@@ -36,6 +36,15 @@ min_data_in_leaf = [20, 4000]      # escala log
 feature_fraction = [0.1, 1.0]
 bagging_fraction = [0.2, 1.0]
 
+[tiempo]
+# Regla para elegir hiperparámetros por tiempo (docs/regla_tiempo.md), paso 02b.
+presupuesto_e2_minutos = 6.0     # E2 completo, estimado en la VM (el mes entero debe quedar < 12 min)
+factor_vm = 1.0                  # 1: se mide en la VM. (La primera versión medía en la PC con 2.0 supuesto)
+factor_crecimiento = 1.15        # ventanas de 2020 con más clientes que las de 2019
+hilos_medicion = 8               # los de la VM
+arboles_medicion = 100           # árboles para medir el tiempo por árbol de cada candidato
+semillas_e2_posibles = [5, 3, 2] # si ninguno entra con 5, se prueba con 3 y después con 2
+
 [corte]
 # El corte es una PROPORCIÓN de los clientes del mes (la base crece), elegida en validación.
 minimo = 0.005
@@ -69,8 +78,9 @@ respaldo = "E4"                      # se usa cuando el mes está roto
 orden_si_falla = ["E2", "E4", "E1", "E3"]
 e2_meses = 10                        # ventana de reentreno: los últimos meses con target completo
 e2_meses_minimos = 6
-e2_semillas = 5
+e2_semillas = 5                      # se usa si el catálogo no dice otra cosa (paso 02b: semillas_e2)
 e2_minuto_limite = 8                 # si a esta altura no empezó a reentrenar, usa el último modelo E2
+e2_minuto_corte = 10                 # si sigue entrenando a esta altura, se corta y el mes sale sin E2
 limite_minutos = 15
 
 [gcp]

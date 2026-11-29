@@ -16,6 +16,19 @@ def test_muestra_no_depende_del_orden_y_deja_todas_las_bajas():
     assert modelo.muestra(ids, clase, 201903, 1.0, 7).all()
 
 
+def test_semillerio_se_corta_a_la_hora_limite():
+    from time import perf_counter
+
+    from churn import entrenar
+    rng = np.random.default_rng(0)
+    X, y = rng.normal(size=(500, 3)), rng.integers(0, 2, 500)
+    d = entrenar.dataset(X, y, ['a', 'b', 'c'])
+    hp = {'num_leaves': 4, 'learning_rate': 0.1, 'min_data_in_leaf': 5}
+    assert len(entrenar.semillerio(d, hp, 5, [1, 2], hora_limite=perf_counter() + 600)) == 2
+    with pytest.raises(entrenar.TiempoAgotado, match='árbol 1 de'):
+        entrenar.semillerio(d, hp, 5, [1, 2], hora_limite=perf_counter())
+
+
 def test_calibrar():
     p = np.array([0.01, 0.5, 0.99])
     q = modelo.calibrar(p, 0.2)

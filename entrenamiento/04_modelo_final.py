@@ -11,16 +11,17 @@ from churn import archivos, catalogo
 
 cfg = c.CFG
 me = cfg['meses']
-bo = archivos.leer_json(c.RESULTADOS / 'bayesiana.json')
+bo = archivos.leer_json(c.RESULTADOS / 'eleccion.json')     # hiperparámetros elegidos por la regla de tiempo
 ev = archivos.leer_json(c.RESULTADOS / 'evaluacion.json')
 if bo is None or ev is None:
-    raise SystemExit('Correr antes los pasos 02 y 03')
+    raise SystemExit('Correr antes los pasos 02, 02b y 03')
 hist, variables = c.historia()
 git = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=c.config.RAIZ, capture_output=True, text=True)
 destino = catalogo.construir(
     c.config.CATALOGO, hist, cfg, bo, ev, me['final'], me['definicion_hasta'],
     pd.read_csv(c.DEFINICION / 'referencia_calidad.csv').set_index('variable'),
-    extra={'git_commit': git.stdout.strip() or None, 'definicion': archivos.leer_json(c.DEFINICION / 'definicion.json')})
+    extra={'git_commit': git.stdout.strip() or None, 'definicion': archivos.leer_json(c.DEFINICION / 'definicion.json'),
+           'semillas_e2': bo['semillas_e2'], 'eleccion': bo})
 cat = catalogo.cargar(c.config.CATALOGO, destino.name)
 print(f'catálogo {cat.version}: {len(cat.modelos)} modelos, corte {cat.corte:.2%}')
 
