@@ -82,9 +82,10 @@ def crear_buckets(_):
 def crear_cuenta_servicio(_):
     if not existe('iam', 'service-accounts', 'describe', SA):
         gc('iam', 'service-accounts', 'create', G['cuenta_servicio'], '--display-name=VM del pipeline de churn')
+    # objectAdmin: leer y escribir objetos. legacyBucketReader: storage.buckets.get, que pide rsync.
     for b in (BUCKET, REPORTE):
-        gc('storage', 'buckets', 'add-iam-policy-binding', b, f'--member=serviceAccount:{SA}',
-           '--role=roles/storage.objectAdmin')
+        for rol in ('roles/storage.objectAdmin', 'roles/storage.legacyBucketReader'):
+            gc('storage', 'buckets', 'add-iam-policy-binding', b, f'--member=serviceAccount:{SA}', f'--role={rol}')
 
 
 def crear_vm(a):
