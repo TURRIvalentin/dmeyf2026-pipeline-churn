@@ -118,7 +118,8 @@ def preparar_vm(_):
 
 
 def subir_datos(_):
-    gc('storage', 'rsync', str(RAIZ / 'datos'), BUCKET, '--recursive', '--exclude=^crudo/|^prueba_corrupta/')
+    gc('storage', 'rsync', str(RAIZ / 'datos'), BUCKET, '--recursive', '--exclude=^crudo.,^prueba_corrupta.')
+    # lista con comas: un "|" lo interpreta cmd.exe. El "." acepta "/" y el "\" de las rutas de Windows
 
 
 def encender(_):
