@@ -1,0 +1,34 @@
+# --- datos del banco y todo lo que se genera a partir de ellos: van al bucket, nunca al repo ---
+datos/
+input/
+output/
+reporte/
+*.csv
+*.csv.gz
+*.parquet
+*.npz
+*.db
+*.sqlite3
+*.log
+*.jsonl
+
+# --- credenciales y claves ---
+.env
+.env.*
+*token*
+*secret*
+*credential*
+*credenciales*
+*clave*
+*-key.json
+*key*.json
+*.pem
+*.key
+.git-credentials
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/

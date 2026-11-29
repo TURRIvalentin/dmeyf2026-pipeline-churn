@@ -1,0 +1,62 @@
+# Todas las decisiones numéricas del pipeline. El código no tiene meses ni umbrales escritos a mano.
+
+[datos]
+crudo = "crudo/competencia_02_crudo.csv.gz"   # relativo a la carpeta de datos (CHURN_DATOS o ./datos)
+
+[ganancia]
+acierto = 1_072_500     # por cada BAJA+2 estimulado
+estimulo = 27_500       # costo por cada estímulo a quien no es BAJA+2
+
+[meses]
+# La consigna: estrategias y modelos se definen SOLO con 201901-201912.
+definicion_desde = 201901
+definicion_hasta = 201912
+# Target completo hasta 201910 (la clase del mes t necesita ver t+1 y t+2).
+bo_entrenamiento = [201901, 201902, 201903, 201904, 201905, 201906]
+validacion = 201908     # AUC, early stopping y corte. 201907 queda de hueco, como en producción
+test_entrenamiento = [201901, 201902, 201903, 201904, 201905, 201906, 201907, 201908]
+test = 201910           # solo para comparar; no elige nada. 201909 queda de hueco
+final = [201901, 201902, 201903, 201904, 201905, 201906, 201907, 201908, 201909, 201910]
+
+[modelo]
+semillas = [252443, 645419, 856841, 750383, 537181]
+# Fracción de CONTINUA que se usa para entrenar (los BAJA+1 y BAJA+2 se usan todos).
+# La probabilidad se corrige después. 1.0 = sin undersampling.
+fraccion_continua = 0.2
+
+[bayesiana]
+intentos = 50
+semilla = 252443
+max_rondas = 3000
+early_stopping = 100
+# [mínimo, máximo]
+num_leaves = [8, 512]              # escala log
+learning_rate = [0.005, 0.2]       # escala log
+min_data_in_leaf = [20, 4000]      # escala log
+feature_fraction = [0.1, 1.0]
+bagging_fraction = [0.2, 1.0]
+
+[corte]
+# El corte es una PROPORCIÓN de los clientes del mes (la base crece), elegida en validación.
+minimo = 0.005
+maximo = 0.12
+paso = 0.0005
+
+[calidad]
+# Variable rota en un mes: casi toda en cero o casi toda nula cuando normalmente no lo está.
+tipica_minima = 0.01        # con menos de 1% de no-cero habitual no se puede distinguir
+razon_rota = 0.05           # fracción de no-cero menor al 5% de la habitual
+nulos_rota = 0.95           # nulos por encima de esto cuando habitualmente son menos de la mitad
+distintos_minimos = 10      # variable que habitualmente tiene más de 10 valores y viene constante
+# Alerta y mes roto por cantidad de clientes respecto del mes anterior (en 2019 varió menos de 2%).
+cambio_filas_alerta = 0.05
+cambio_filas_roto = 0.20
+# Mes roto por variables (el peor mes de 2019 tuvo 14 de 152).
+max_variables_rotas = 30
+max_importancia_rota = 0.20   # el doble del peor mes de 2019 (~10% con un modelo de prueba; revisar con el final)
+# Archivo: fracción máxima de filas sin numero_de_cliente válido antes de rechazarlo.
+max_ids_invalidos = 0.05
+
+[drift]
+amarillo = 0.10
+rojo = 0.25

@@ -1,0 +1,8 @@
+duckdb==1.5.5
+lightgbm==4.7.0
+numpy==2.4.4
+optuna==4.9.0
+pandas==2.3.3
+pyarrow==24.0.0
+pytest==9.0.3
+scipy==1.17.1
