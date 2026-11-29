@@ -78,6 +78,18 @@ def actualizar_target(mes: int, rutas, estado: dict) -> list[Alerta]:
     return alertas
 
 
+def _referencia_clientes(rutas, estado: dict, mes: int) -> tuple[int | None, int | None]:
+    """Cantidad de clientes contra la que se compara el mes: la del último de los 3 meses anteriores
+    que tuvo una cantidad normal. Un mes truncado no sirve de referencia: si no, el mes sano que le
+    sigue parecería tener un salto de clientes."""
+    for k in (1, 2, 3):
+        m = meses.sumar(mes, -k)
+        ruta = rutas.historia / f'{m}.parquet'
+        if ruta.exists() and not estado.get(str(m), {}).get('cantidad_anomala'):
+            return m, pq.read_metadata(ruta).num_rows
+    return None, None
+
+
 def _elegir(probas: dict, roto: bool, p: dict) -> tuple[str | None, str]:
     if roto and p['respaldo'] in probas:
         return p['respaldo'], 'mes roto: estrategia de respaldo'
@@ -143,12 +155,11 @@ def procesar_mes(ruta: Path, mes: int, rutas, cfg: dict) -> dict:
     crono.marca('lectura_y_validacion')
 
     rotas_mes = calidad.rotas(calidad.perfil(df, cat.variables), cat.ref_calidad, cfg['calidad'])
-    anterior = rutas.historia / f'{meses.sumar(mes, -1)}.parquet'
-    n_anterior = pq.read_metadata(anterior).num_rows if anterior.exists() else None
-    if n_anterior is None:
+    if not (rutas.historia / f'{meses.sumar(mes, -1)}.parquet').exists():
         alertas.append(Alerta('alerta', 'sin_mes_anterior', f'no está {meses.sumar(mes, -1)} en la historia',
                               'los lags de orden 1 quedan en NA para todos'))
-    roto, a = calidad.evaluar_mes(len(df), n_anterior, rotas_mes, cat.importancia, cfg['calidad'])
+    mes_ref, n_ref = _referencia_clientes(rutas, estado, mes)
+    roto, a = calidad.evaluar_mes(len(df), n_ref, rotas_mes, cat.importancia, cfg['calidad'], mes_ref)
     alertas += a
     archivos.guardar_parquet(df, rutas.historia / f'{mes}.parquet')
     estado[str(mes)] = {'rotas': rotas_mes, 'roto': roto, 'filas': len(df),

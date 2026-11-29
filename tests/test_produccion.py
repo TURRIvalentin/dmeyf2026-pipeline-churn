@@ -132,6 +132,12 @@ def test_mes_truncado_usa_respaldo_y_no_se_usa_para_entrenar(mundo):
     assert resumen['estado'] == 'roto'
     assert 201911 not in resumen['info_estrategias']['E2']['meses']
 
+    escribir(datos[202002], rutas.input / '202002.csv')       # mes sano después del truncado
+    assert correr(rutas, cfg)[0] == 0
+    resumen = archivos.leer_json(rutas.produccion / 'meses' / '202002' / 'resumen.json')
+    assert not resumen['roto']                                  # se compara contra 201912, no contra el truncado
+    assert set(pd.read_csv(rutas.output / 'churn_202002.csv').estrategia) == {'E2'}
+
 
 def test_variables_rotas_pasan_a_na(mundo):
     rutas, cfg, datos = mundo

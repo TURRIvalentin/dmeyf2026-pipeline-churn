@@ -53,12 +53,15 @@ def anular(df: pd.DataFrame, variables_rotas: list[str]) -> pd.DataFrame:
 
 
 def evaluar_mes(n_filas: int, n_filas_anterior: int | None, variables_rotas: list[str],
-                importancia: dict[str, float] | None, cfg: dict) -> tuple[bool, list[Alerta]]:
-    """(¿el mes está roto?, alertas). `importancia`: peso de cada variable en el modelo, suma 1."""
+                importancia: dict[str, float] | None, cfg: dict,
+                mes_referencia: int | None = None) -> tuple[bool, list[Alerta]]:
+    """(¿el mes está roto?, alertas). `importancia`: peso de cada variable en el modelo, suma 1.
+    `n_filas_anterior`: clientes del último mes con una cantidad normal (`mes_referencia`)."""
     alertas, roto = [], False
     if n_filas_anterior:
         cambio = n_filas / n_filas_anterior - 1
-        detalle = f'{n_filas:,} clientes contra {n_filas_anterior:,} del mes anterior ({cambio:+.1%})'
+        ref = f'de {mes_referencia}' if mes_referencia else 'del mes anterior'
+        detalle = f'{n_filas:,} clientes contra {n_filas_anterior:,} {ref} ({cambio:+.1%})'
         if abs(cambio) > cfg['cambio_filas_roto']:
             roto = True
             alertas.append(Alerta('roto', 'cantidad_clientes', detalle,
