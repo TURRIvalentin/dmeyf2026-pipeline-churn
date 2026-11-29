@@ -5,7 +5,8 @@ Necesitás una de estas dos cosas:
 - la **Cloud Shell** de la consola de Google Cloud, que ya trae todo: botón `>_` arriba a la
   derecha y `git clone` del repo.
 
-Todos los comandos se corren desde la carpeta del repo.
+Todos los comandos se corren desde la carpeta del repo. Para ensayar sin tocar producción, ver
+[simulacro.md](simulacro.md) (entorno de ensayo con `--ensayo`).
 
 ## Antes de la clase (5 minutos)
 ```

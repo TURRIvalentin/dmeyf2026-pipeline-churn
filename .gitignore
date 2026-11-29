@@ -3,6 +3,7 @@ datos/
 input/
 output/
 reporte/
+salidas_ensayo/
 *.csv
 *.csv.gz
 *.parquet

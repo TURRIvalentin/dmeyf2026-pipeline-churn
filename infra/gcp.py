@@ -23,8 +23,15 @@ Uso: python infra/gcp.py <comando> [argumentos]
   Reporte:
     link-reporte             link para abrirlo (pide iniciar sesión con una cuenta autorizada)
     compartir-reporte EMAIL  da acceso de lectura al reporte a una cuenta de Google
+
+  Entorno de ensayo (simulacros; NUNCA toca el estado de producción):
+    reiniciar-ensayo         borra ensayo/ y copia ahí el estado de producción actual
+    borrar-ensayo            borra ensayo/ de los dos buckets (y la carpeta de la VM si está encendida)
+    subir-input, correr, bajar-salida, link-reporte y estado aceptan --ensayo: usan el prefijo
+    ensayo/ en los buckets y ~/datos_ensayo en la VM.
 """
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -38,6 +45,26 @@ with open(RAIZ / 'config.toml', 'rb') as f:
 SA = f'{G["cuenta_servicio"]}@{G["proyecto"]}.iam.gserviceaccount.com'
 BUCKET, REPORTE = f'gs://{G["bucket_datos"]}', f'gs://{G["bucket_reporte"]}'
 DIR_REPO = Path(G['repo']).name
+# Entorno de ensayo: un prefijo en cada bucket y otra carpeta en la VM.
+ENSAYO = 'ensayo'
+DATOS_VM, DATOS_VM_ENSAYO = '$HOME/datos', '$HOME/datos_ensayo'
+# Lo que se copia de producción al reiniciar el ensayo (input/ y output/ no: el registro ya tiene los hashes).
+COPIA_ENSAYO = ('catalogo', 'definicion', 'historia', 'target', 'produccion', 'resultados')
+
+
+def bucket(ensayo: bool = False) -> str:
+    return f'{BUCKET}/{ENSAYO}' if ensayo else BUCKET
+
+
+def bucket_reporte(ensayo: bool = False) -> str:
+    return f'{REPORTE}/{ENSAYO}' if ensayo else REPORTE
+
+
+def solo_ensayo(url: str) -> str:
+    """Protección: todo lo que reiniciar-ensayo y borrar-ensayo escriben o borran tiene que estar en ensayo/."""
+    if not any(url.startswith(f'{b}/{ENSAYO}/') for b in (BUCKET, REPORTE)):
+        raise SystemExit(f'PROTECCIÓN: {url} no es del entorno de ensayo; no se toca')
+    return url
 
 
 def _gcloud() -> str:
@@ -122,7 +149,7 @@ def subir_datos(_):
     # Carpeta por carpeta, sin el crudo ni la prueba corrupta. No se usa --exclude: en Windows,
     # cmd.exe interpreta el "|" de la regex, y con una lista separada por comas gcloud usa solo la última.
     for carpeta in sorted(p for p in (RAIZ / 'datos').iterdir() if p.is_dir()):
-        if carpeta.name not in ('crudo', 'prueba_corrupta'):
+        if carpeta.name not in ('crudo', 'prueba_corrupta', ENSAYO):
             gc('storage', 'rsync', str(carpeta), f'{BUCKET}/{carpeta.name}', '--recursive')
 
 
@@ -134,26 +161,73 @@ def apagar(_):
     gc('compute', 'instances', 'stop', G['vm'], f'--zone={G["zona"]}')
 
 
-def estado(_):
+def _vm_encendida() -> bool:
+    r = gc('compute', 'instances', 'describe', G['vm'], f'--zone={G["zona"]}', '--format=value(status)',
+           chequear=False, capturar=True, mostrar=False)
+    return r.stdout.strip() == 'RUNNING'
+
+
+def estado(a):
     gc('compute', 'instances', 'describe', G['vm'], f'--zone={G["zona"]}', '--format=value(status,machineType.basename())')
+    r = gc('storage', 'cat', f'{bucket(a.ensayo)}/produccion/registro.json', chequear=False, capturar=True)
+    entorno = 'ENSAYO' if a.ensayo else 'producción'
+    if r.returncode != 0:
+        print(f'{entorno}: no hay registro todavía')
+        return
+    reg = json.loads(r.stdout)
+    procesados = ', '.join(f'{m} ({v["estado"]})' for m, v in sorted(reg.get('procesados', {}).items()) if m >= '202001')
+    print(f'{entorno}: último mes procesado {reg.get("ultimo_mes")} | desde 202001: {procesados or "ninguno"} | '
+          f'rechazos registrados: {len(reg.get("rechazos", {}))}')
 
 
 def subir_input(a):
     ruta = Path(a.archivo)
     if not ruta.is_file():
         raise SystemExit(f'No existe {ruta}')
-    gc('storage', 'cp', str(ruta), f'{BUCKET}/input/{ruta.name}')
+    gc('storage', 'cp', str(ruta), f'{bucket(a.ensayo)}/input/{ruta.name}')
 
 
-def correr(_):
-    r = ssh(f'bash {DIR_REPO}/produccion/correr.sh', chequear=False)
+def correr(a):
+    script = f'{DIR_REPO}/produccion/correr.sh'
+    if a.ensayo:
+        # La carpeta de la VM se borra en cada corrida: el estado del ensayo sale siempre del bucket.
+        # Sin comillas, "&&" ni "|": en Windows el comando pasa por cmd.exe.
+        comando = (f'rm -rf {DATOS_VM_ENSAYO}; CHURN_DATOS={DATOS_VM_ENSAYO} CHURN_BUCKET={bucket(True)} '
+                   f'CHURN_REPORTE={bucket_reporte(True)} bash {script}')
+    else:
+        comando = f'bash {script}'
+    r = ssh(comando, chequear=False)
     print(f'código {r.returncode}: 0 procesado o nada que hacer, 2 salida de emergencia, 3 archivo rechazado, '
           '4 no se pudo leer el bucket')
     sys.exit(r.returncode)
 
 
 def bajar_salida(a):
-    gc('storage', 'cp', f'{BUCKET}/output/churn_{a.mes}.csv', '.')
+    destino = '.'
+    if a.ensayo:
+        destino = 'salidas_ensayo'
+        Path(destino).mkdir(exist_ok=True)
+    gc('storage', 'cp', f'{bucket(a.ensayo)}/output/churn_{a.mes}.csv', destino)
+
+
+def reiniciar_ensayo(_):
+    """Deja ensayo/ como una copia exacta del estado de producción actual. Producción solo se LEE."""
+    for b in (BUCKET, REPORTE):
+        gc('storage', 'rm', solo_ensayo(f'{b}/{ENSAYO}/**'), chequear=False)   # si no había nada, avisa y sigue
+    for carpeta in COPIA_ENSAYO:
+        gc('storage', 'rsync', f'{BUCKET}/{carpeta}', solo_ensayo(f'{bucket(True)}/{carpeta}'), '--recursive')
+    print('Ensayo reiniciado con el estado de producción. La carpeta de la VM se limpia sola en cada corrida.')
+    estado(argparse.Namespace(ensayo=True))
+
+
+def borrar_ensayo(_):
+    for b in (BUCKET, REPORTE):
+        gc('storage', 'rm', solo_ensayo(f'{b}/{ENSAYO}/**'), chequear=False)
+    if _vm_encendida():
+        ssh(f'rm -rf {DATOS_VM_ENSAYO}')
+    else:
+        print(f'La VM está apagada: {DATOS_VM_ENSAYO} queda en su disco (no se usa). Para borrarlo, con la VM '
+              f'encendida: python infra/gcp.py borrar-ensayo')
 
 
 def actualizar_codigo(_):
@@ -164,8 +238,9 @@ def abrir_ssh(_):
     os.execv(_gcloud(), [_gcloud(), 'compute', 'ssh', G['vm'], f'--zone={G["zona"]}', f'--project={G["proyecto"]}'])
 
 
-def link_reporte(_):
-    print(f'https://storage.cloud.google.com/{G["bucket_reporte"]}/reporte.html')
+def link_reporte(a):
+    prefijo = f'{ENSAYO}/' if getattr(a, 'ensayo', False) else ''
+    print(f'https://storage.cloud.google.com/{G["bucket_reporte"]}/{prefijo}reporte.html')
 
 
 def compartir_reporte(a):
@@ -179,7 +254,9 @@ COMANDOS = {'habilitar-apis': habilitar_apis, 'crear-buckets': crear_buckets,
             'subir-datos': subir_datos, 'encender': encender, 'apagar': apagar, 'estado': estado,
             'subir-input': subir_input, 'correr': correr, 'bajar-salida': bajar_salida,
             'actualizar-codigo': actualizar_codigo, 'ssh': abrir_ssh, 'link-reporte': link_reporte,
-            'compartir-reporte': compartir_reporte}
+            'compartir-reporte': compartir_reporte, 'reiniciar-ensayo': reiniciar_ensayo,
+            'borrar-ensayo': borrar_ensayo}
+CON_ENSAYO = ('subir-input', 'correr', 'bajar-salida', 'link-reporte', 'estado')
 
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
@@ -187,6 +264,8 @@ if __name__ == '__main__':
     sub = ap.add_subparsers(dest='comando', required=True)
     for nombre in COMANDOS:
         p = sub.add_parser(nombre)
+        if nombre in CON_ENSAYO:
+            p.add_argument('--ensayo', action='store_true', help='entorno de ensayo (prefijo ensayo/)')
         if nombre == 'crear-vm':
             p.add_argument('--si', action='store_true', help='confirma la creación')
         if nombre == 'subir-input':
