@@ -77,3 +77,23 @@ CPU era un supuesto sin medir.
 versión 1 se interrumpió apenas arrancó, antes de entrenar o predecir: solo llegó a imprimir qué
 intento iba a usar. Ningún resultado de test (ni de 201910 ni de otro mes) intervino en el cambio:
 solo el AUC de validación (201908) y los tiempos.
+
+## Resultado (versión 2, medido en la VM el 29/11)
+- **Velocidad:** la VM (`n2d-standard-8`, AMD EPYC 7B13, 8 vCPU) armó la matriz y el dataset en 9 s
+  (24 s en la PC). Entrenó a 0,31 s por árbol el intento 39 (0,87 s en la PC con 8 hilos): es
+  ~2,8 veces más rápida. El factor 2,0 supuesto en la versión 1 estaba errado, y para el lado
+  contrario.
+- **Elegido: intento 35.** AUC de validación 0,93387, 0,0004 menos que el mejor. 681 árboles,
+  **2 semillas para E2**, ~5,4 minutos estimados en la VM. El catálogo (E1) usa las 5 semillas.
+
+| Intento | AUC val. | Árboles | s/árbol (VM) | min VM, 5 sem. | 3 sem. | 2 sem. |
+|---|---|---|---|---|---|---|
+| 39 | 0,93429 | 942 | 0,308 | 28,0 | 16,8 | 11,3 |
+| 42 | 0,93411 | 894 | 0,326 | 28,1 | 16,9 | 11,3 |
+| 36 | 0,93403 | 815 | 0,203 | 16,0 | 9,7 | 6,5 |
+| 41 | 0,93393 | 852 | 0,325 | 26,8 | 16,1 | 10,8 |
+| 40 | 0,93391 | 695 | 0,280 | 18,8 | 11,4 | 7,6 |
+| **35** | **0,93387** | **681** | **0,199** | 13,1 | 8,0 | **5,4** |
+
+El detalle está en `datos/resultados/eleccion.json` y `eleccion_tiempos.csv`. La versión 1 (PC)
+quedó en `eleccion_v1_pc.json`.

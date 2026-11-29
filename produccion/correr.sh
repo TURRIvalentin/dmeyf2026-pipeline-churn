@@ -13,7 +13,8 @@ mkdir -p "$CHURN_DATOS"
 inicio=$(date +%s)
 
 echo "== bajando el estado de $BUCKET"
-if ! gcloud storage rsync --recursive --exclude='^crudo/,^prueba_corrupta/' "$BUCKET" "$CHURN_DATOS"; then
+# --exclude es UNA regex (con una lista separada por comas solo vale la última: probado en la VM)
+if ! gcloud storage rsync --recursive --exclude='^(crudo|prueba_corrupta)/' "$BUCKET" "$CHURN_DATOS"; then
     echo "ERROR: no se pudo bajar el estado del bucket; no se procesa nada"
     exit 4
 fi
@@ -22,7 +23,7 @@ fi
 codigo=$?
 
 echo "== subiendo resultados"
-gcloud storage rsync --recursive --exclude='^crudo/,^prueba_corrupta/' "$CHURN_DATOS" "$BUCKET" \
+gcloud storage rsync --recursive --exclude='^(crudo|prueba_corrupta)/' "$CHURN_DATOS" "$BUCKET" \
     || echo "ATENCION: no se pudieron subir los resultados al bucket (quedaron en $CHURN_DATOS)"
 gcloud storage cp "$CHURN_DATOS"/reporte/* "$REPORTE/" \
     || echo "ATENCION: no se pudo publicar el reporte"

@@ -119,8 +119,11 @@ def preparar_vm(_):
 
 
 def subir_datos(_):
-    gc('storage', 'rsync', str(RAIZ / 'datos'), BUCKET, '--recursive', '--exclude=^crudo.,^prueba_corrupta.')
-    # lista con comas: un "|" lo interpreta cmd.exe. El "." acepta "/" y el "\" de las rutas de Windows
+    # Carpeta por carpeta, sin el crudo ni la prueba corrupta. No se usa --exclude: en Windows,
+    # cmd.exe interpreta el "|" de la regex, y con una lista separada por comas gcloud usa solo la última.
+    for carpeta in sorted(p for p in (RAIZ / 'datos').iterdir() if p.is_dir()):
+        if carpeta.name not in ('crudo', 'prueba_corrupta'):
+            gc('storage', 'rsync', str(carpeta), f'{BUCKET}/{carpeta.name}', '--recursive')
 
 
 def encender(_):
