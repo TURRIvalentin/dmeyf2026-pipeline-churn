@@ -5,8 +5,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # info: se registra. alerta: se sigue, pero hay que mirarlo. roto: el mes pasa a la estrategia de
-# respaldo. rechazo: el archivo no se procesa.
-NIVELES = ('info', 'alerta', 'roto', 'rechazo')
+# respaldo. rechazo: el archivo no se procesa. error: falla inesperada del pipeline (sale igual una
+# salida de emergencia con E1).
+NIVELES = ('info', 'alerta', 'roto', 'rechazo', 'error')
 
 
 @dataclass

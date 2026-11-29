@@ -1,0 +1,176 @@
+"""Producción de punta a punta con datos sintéticos: arma un catálogo chico con el código real del
+entrenamiento y procesa meses, incluidos archivos inválidos, meses rotos y fallas."""
+import copy
+import shutil
+
+import numpy as np
+import pandas as pd
+import pytest
+from ayudas import VARIABLES, escribir, mes_sintetico
+
+from churn import archivos, calidad, catalogo, config, estrategias, meses, produccion, target
+from churn.conjunto import Historia
+
+
+def _poblacion(rng, desde=201901, hasta=202006, n=800):
+    """Clientes por mes: cada mes se va ~3% y entran clientes nuevos."""
+    activos, siguiente, out = list(range(1, n + 1)), n + 1, {}
+    for m in meses.rango(desde, hasta):
+        out[m] = sorted(activos)
+        activos = [c for c in activos if rng.random() > 0.03] + list(range(siguiente, siguiente + 25))
+        siguiente += 25
+    return out
+
+
+@pytest.fixture(scope='module')
+def plantilla(tmp_path_factory):
+    base = tmp_path_factory.mktemp('plantilla')
+    rutas = config.rutas(base)
+    cfg = copy.deepcopy(config.CFG)
+    cfg['modelo'].update(semillas=[11, 22], fraccion_continua=1.0)
+    cfg['produccion'].update(e2_semillas=2, e2_meses=4, e2_meses_minimos=3)
+    poblacion = _poblacion(np.random.default_rng(0))
+    datos = {m: mes_sintetico(m, ids) for m, ids in poblacion.items()}
+    m2019 = meses.rango(201901, 201912)
+    for m in m2019:
+        archivos.guardar_parquet(datos[m], rutas.historia / f'{m}.parquet')
+        siguientes = [poblacion.get(meses.sumar(m, k)) if meses.sumar(m, k) <= 201912 else None for k in (1, 2)]
+        clase = target.clase_ternaria(np.array(poblacion[m]), *[None if s is None else np.array(s) for s in siguientes])
+        archivos.guardar_parquet(pd.DataFrame({'numero_de_cliente': poblacion[m], 'clase_ternaria': clase}),
+                                 rutas.target / f'{m}.parquet')
+    ref = calidad.referencia({m: calidad.perfil(datos[m], VARIABLES) for m in m2019}, cfg['calidad'])
+    hist = Historia(rutas.historia, rutas.target, VARIABLES, {})
+    bo = {'hiperparametros': {'num_leaves': 4, 'learning_rate': 0.1, 'min_data_in_leaf': 5, 'feature_fraction': 1.0,
+                              'bagging_fraction': 1.0}, 'arboles': 5}
+    catalogo.construir(rutas.catalogo, hist, cfg, bo, {'corte': 0.1, 'test_auc_ensamble': 0.6},
+                       meses.rango(201901, 201910), 201912, ref, extra={'definicion': {'rotas': {}}})
+    return base, cfg, datos
+
+
+@pytest.fixture
+def mundo(plantilla, tmp_path):
+    base, cfg, datos = plantilla
+    shutil.copytree(base, tmp_path / 'datos')
+    return config.rutas(tmp_path / 'datos'), copy.deepcopy(cfg), datos
+
+
+def correr(rutas, cfg):
+    mensajes = []
+    codigo = produccion.procesar_pendientes(rutas, cfg, salida=mensajes.append)
+    return codigo, mensajes
+
+
+def test_secuencia_normal(mundo):
+    rutas, cfg, datos = mundo
+    rutas.input.mkdir()
+    escribir(datos[202001], rutas.input / '202001.csv')
+    assert correr(rutas, cfg)[0] == 0
+    salida = pd.read_csv(rutas.output / 'churn_202001.csv')
+    assert list(salida.columns[:3]) == ['numero_de_cliente', 'probabilidad', 'enviar']
+    assert len(salida) == len(datos[202001]) and salida.numero_de_cliente.is_unique
+    assert salida.enviar.sum() == round(0.1 * len(salida)) and salida.probabilidad.between(0, 1).all()
+    assert set(salida.estrategia) == {'E2'}
+    nuevos = set(datos[202001].numero_de_cliente) - set(datos[201912].numero_de_cliente)
+    assert set(salida.numero_de_cliente[salida.observacion.fillna('').str.contains('sin historia')]) == nuevos
+    resumen = archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'resumen.json')
+    assert resumen['info_estrategias']['E2']['meses'] == [201908, 201909, 201910, 201911]
+    assert 0.5 < resumen['info_estrategias']['E3']['factor'] < 2
+
+    codigo, mensajes = correr(rutas, cfg)                       # sin archivo nuevo: no hace nada
+    assert codigo == 0 and 'No hay nada para procesar' in mensajes[-1]
+
+    for m in (202002, 202003):
+        escribir(datos[m], rutas.input / f'{m}.csv')
+        assert correr(rutas, cfg)[0] == 0
+    medicion = archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'medicion.json')
+    assert {f['estrategia'] for f in medicion['filas']} == {'E1', 'E2', 'E3', 'E4'} and medicion['usada'] == 'E2'
+    real = pd.read_parquet(rutas.target / '202001.parquet')
+    assert real.clase_ternaria.notna().all()
+    html = (rutas.reporte / 'reporte.html').read_text(encoding='utf-8')
+    assert 'Para decidir en dos minutos' in html and '202003' in html
+    assert len(pd.read_csv(rutas.reporte / 'series.csv')) == 3
+
+
+def test_archivos_invalidos_y_repetidos(mundo):
+    rutas, cfg, datos = mundo
+    rutas.input.mkdir()
+    escribir(datos[202001], rutas.input / 'enero.csv')
+    escribir(datos[202002], rutas.input / '202002.csv')
+    codigo, mensajes = correr(rutas, cfg)
+    assert codigo == 3 and any('enero.csv' in x for x in mensajes) and any('Esperan su turno' in x for x in mensajes)
+    assert archivos.leer_json(rutas.registro)['ultimo_mes'] == 201912
+    codigo, mensajes = correr(rutas, cfg)                        # el mismo rechazo no se repite
+    assert codigo == 0 and not any('RECHAZADO' in x for x in mensajes)
+
+    escribir(datos[202001], rutas.input / '202001.csv')
+    assert correr(rutas, cfg)[0] == 0
+    assert correr(rutas, cfg)[0] == 0                            # ahora toca 202002, que esperaba
+    assert archivos.leer_json(rutas.registro)['ultimo_mes'] == 202002
+    otro = datos[202001].copy()
+    otro['mpayroll'] += 1
+    escribir(otro, rutas.input / '202001.csv')                   # se reenvía un mes ya procesado
+    codigo, mensajes = correr(rutas, cfg)
+    assert codigo == 3 and any('ya se procesó' in x for x in mensajes)
+    shutil.copy(rutas.input / '202002.csv', rutas.input / '202003.csv')   # mismo contenido con otro nombre
+    codigo, mensajes = correr(rutas, cfg)
+    assert codigo == 3 and any('idéntico' in x for x in mensajes)
+    alertas = pd.read_csv(rutas.reporte / 'alertas.csv')
+    assert {'nombre_invalido', 'repetido', 'contenido_repetido'} <= set(alertas.codigo)
+
+
+def test_mes_truncado_usa_respaldo_y_no_se_usa_para_entrenar(mundo):
+    rutas, cfg, datos = mundo
+    rutas.input.mkdir()
+    escribir(datos[202001].iloc[:300], rutas.input / '202001.csv')
+    assert correr(rutas, cfg)[0] == 0
+    salida = pd.read_csv(rutas.output / 'churn_202001.csv')
+    assert set(salida.estrategia) == {cfg['produccion']['respaldo']} and len(salida) == 300
+    assert salida.observacion.str.contains('datos dudosos').all()
+    estado = archivos.leer_json(rutas.estado)
+    assert estado['202001']['roto'] and estado['201911']['target_confiable'] is False
+    resumen = archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'resumen.json')
+    assert resumen['estado'] == 'roto'
+    assert 201911 not in resumen['info_estrategias']['E2']['meses']
+
+
+def test_variables_rotas_pasan_a_na(mundo):
+    rutas, cfg, datos = mundo
+    rutas.input.mkdir()
+    sucio = datos[202001].drop(columns='cliente_edad').assign(mcuentas_saldo=0.0)
+    escribir(sucio, rutas.input / '202001.csv', sep=';')
+    assert correr(rutas, cfg)[0] == 0
+    resumen = archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'resumen.json')
+    assert {'mcuentas_saldo', 'cliente_edad'} <= set(resumen['variables_rotas'])
+    codigos = {a['codigo'] for a in resumen['alertas']}
+    assert {'separador', 'columnas_faltantes', 'variables_rotas'} <= codigos
+
+
+def test_falla_de_una_estrategia(mundo, monkeypatch):
+    rutas, cfg, datos = mundo
+    rutas.input.mkdir()
+
+    def rota(ctx, previas):
+        raise RuntimeError('falla simulada')
+    monkeypatch.setitem(estrategias.ESTRATEGIAS, 'E2', estrategias.Estrategia('E2', 'rota', rota))
+    escribir(datos[202001], rutas.input / '202001.csv')
+    assert correr(rutas, cfg)[0] == 0
+    salida = pd.read_csv(rutas.output / 'churn_202001.csv')
+    assert set(salida.estrategia) == {'E4'} and 'prob_E2' not in salida
+    resumen = archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'resumen.json')
+    assert {'estrategia_fallida', 'estrategia_no_oficial'} <= {a['codigo'] for a in resumen['alertas']}
+
+
+def test_error_inesperado_deja_salida_de_emergencia(mundo, monkeypatch):
+    rutas, cfg, datos = mundo
+    rutas.input.mkdir()
+
+    def explota(*a, **k):
+        raise MemoryError('falla simulada')
+    monkeypatch.setattr(produccion.drift, 'psi', explota)
+    escribir(datos[202001], rutas.input / '202001.csv')
+    codigo, mensajes = correr(rutas, cfg)
+    assert codigo == 2
+    salida = pd.read_csv(rutas.output / 'churn_202001.csv')
+    assert set(salida.estrategia) == {'E1 (emergencia)'} and salida.enviar.sum() > 0
+    assert archivos.leer_json(rutas.registro)['procesados']['202001']['estado'] == 'emergencia'
+    assert 'error_inesperado' in (rutas.reporte / 'reporte.html').read_text(encoding='utf-8')

@@ -1,4 +1,4 @@
-# Esquema de meses y pipeline de entrenamiento (propuesta, pendiente de confirmar)
+# Esquema de meses y pipeline de entrenamiento (aprobado el 29/11)
 
 ## Restricciones
 - Todo se define con 201901–201912.

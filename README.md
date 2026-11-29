@@ -3,50 +3,153 @@
 Cada mes elige a qué clientes del paquete premium mandarles un estímulo de retención.
 Ganancia: +1.072.500 por cada BAJA+2 estimulado, −27.500 por cada estímulo a otro cliente.
 
-**Estado:** en construcción. Está el código común (lectura, validaciones, features, target, drift)
-y el pipeline de entrenamiento. Faltan producción, estrategias, reporte y la infraestructura en GCP.
+Hay dos pipelines:
+- **Entrenamiento:** offline, solo con 2019.
+- **Producción:** procesa un mes por corrida, en menos de 15 minutos. Corre cuatro estrategias,
+  entrega la lista de la oficial y actualiza un reporte de seguimiento.
+
+## Arquitectura
+
+```
+GitHub (código)        datos del banco: NUNCA en el repo
+     │ git pull
+     ▼
+VM Compute Engine ───── lee y escribe con su cuenta de servicio (sin claves en archivos)
+ n2d-standard-8              │
+ apagada salvo al usarla     ▼
+                    bucket de datos (privado)          bucket del reporte (privado)
+                    historia/ target/ catalogo/        reporte.html + CSV
+                    input/ output/ produccion/         lectura solo para cuentas autorizadas
+```
+
+- **El bucket es la fuente de verdad.** Cada corrida baja el estado, procesa y lo vuelve a subir.
+  La VM se puede apagar, borrar o reemplazar, y cualquiera del grupo puede operar.
+- **Infraestructura:** todo se maneja con `python infra/gcp.py <comando>`, que muestra cada comando
+  de gcloud antes de correrlo. La guía para la clase está en [docs/runbook.md](docs/runbook.md).
 
 ## Estructura
 
 | Carpeta | Qué tiene |
 |---|---|
-| `config.toml` | meses, semillas, rangos y umbrales |
-| `src/churn/` | código común a entrenamiento y producción; las features están solo en `fe.py` |
-| `entrenamiento/` | pasos 01 a 04, solo con 2019 |
-| `tests/` | datos sintéticos y meses reales de 2019 corrompidos |
-| `docs/` | decisiones |
-| `datos/` | datos y modelos; **no se versiona** |
+| `config.toml` | todas las decisiones numéricas: meses, semillas, rangos, umbrales, estrategias y recursos de GCP |
+| `src/churn/` | código común. Las features se calculan **solo** en `fe.py`, igual en entrenamiento y en producción |
+| `entrenamiento/` | pasos 01 a 04 (solo 2019) |
+| `produccion/` | `procesar.py` (el pipeline) y `correr.sh` (la corrida en la VM con el bucket) |
+| `simulacion/` | genera los meses 202001–202006, simula la secuencia y prueba meses corrompidos |
+| `infra/` | `gcp.py` (buckets, VM, correr, reporte) y `preparar_vm.sh` |
+| `tests/` | unitarios, meses reales corrompidos y producción de punta a punta con datos sintéticos |
+| `docs/` | [esquema de meses](docs/esquema_meses.md), [estrategias](docs/estrategias.md), [runbook](docs/runbook.md) |
 
-## Cómo correrlo
-
-Python 3.11 o superior.
-
-```
-pip install -r requirements.txt
-```
-
-Bajar `competencia_02_crudo.csv.gz` de
-`https://storage.googleapis.com/open-courses/dmeyf2026-9c6f/competencia_02_crudo.csv.gz`
-a `datos/crudo/` (o apuntar `CHURN_DATOS` a otra carpeta de datos).
+## Entrenamiento (una vez, sin límite de tiempo)
 
 ```
-python entrenamiento/01_preparar_datos.py    # historia por mes, target y variables rotas
-python entrenamiento/02_optimizar.py         # bayesiana; si se corta, vuelve a correrse y sigue
-python entrenamiento/03_evaluar.py           # corte en 201908 y medición en 201910
-python entrenamiento/04_modelo_final.py      # reentreno con 201901-201910 y catálogo vNNN
+pip install -r requirements.txt     # Python 3.11 o superior
+# bajar competencia_02_crudo.csv.gz a datos/crudo/:
+#   https://storage.googleapis.com/open-courses/dmeyf2026-9c6f/competencia_02_crudo.csv.gz
+python entrenamiento/01_preparar_datos.py   # historia por mes, target y celdas rotas de 2019
+python entrenamiento/02_optimizar.py        # bayesiana (Optuna); si se corta, sigue donde quedó
+python entrenamiento/03_evaluar.py          # corte en 201908; E1-E4 comparadas en 201910
+python entrenamiento/04_modelo_final.py     # reentreno 201901-201910 y catálogo vNNN
 python -m pytest
 ```
 
-El esquema de meses y sus motivos están en [docs/esquema_meses.md](docs/esquema_meses.md).
+| Etapa | Entrena | Hueco | Evalúa |
+|---|---|---|---|
+| Bayesiana (AUC) y corte | 201901–201906 | 201907 | 201908 |
+| Test (no elige nada) | 201901–201908 | 201909 | 201910 |
+| Catálogo final | 201901–201910 | | |
 
-## Cómo se manejan los datos defectuosos
+El hueco de un mes reproduce producción, donde la clase de t se conoce recién con t+2. El detalle
+y los motivos están en [docs/esquema_meses.md](docs/esquema_meses.md).
 
-| Situación | Qué hace |
+**Catálogo** (`datos/catalogo/vNNN/`):
+- los modelos y sus hiperparámetros;
+- el corte, como proporción de clientes;
+- las columnas y la importancia de cada variable;
+- las referencias para detectar variables rotas y drift, y el índice de precios de E3;
+- el commit de git y las versiones de las librerías.
+
+Producción usa siempre la última versión completa.
+
+## Producción (cada mes)
+
+```
+python produccion/procesar.py       # local, con la carpeta datos/
+bash produccion/correr.sh           # en la VM: además baja y sube el estado del bucket
+```
+
+| Etapa | Qué hace |
 |---|---|
-| Nombre inválido, mes repetido, salteado o contenido repetido | no se procesa y queda el motivo |
-| Falta una columna / sobra una columna | se crea en NA / se ignora, y se avisa |
-| Otro separador, coma decimal o sin encabezado | se interpreta y se avisa |
-| Valores no numéricos | NA y aviso |
-| Clientes duplicados | se deja la primera aparición y se avisa |
-| Variable casi toda en cero, nula o constante | NA ese mes (también como lag de los siguientes) |
-| Cantidad de clientes muy distinta, o demasiadas variables rotas | mes roto: estrategia de respaldo y no se reentrena con él (la estrategia está pendiente) |
+| Secuencia | El archivo tiene que ser `<yyyymm>.csv` del mes siguiente al último procesado. Rechaza un mes repetido, fuera de orden o con el mismo contenido que otro |
+| Lectura | Lee el archivo en forma defensiva (tabla de robustez, abajo) |
+| Calidad | Variables rotas, cantidad de clientes y criterio de mes roto |
+| Historia y target | Guarda el mes. Calcula el target completo de t-2 y el parcial de t-1, que sirven para medir y para reentrenar |
+| Features | Solo del mes nuevo, con los dos meses anteriores para los lags. Un cliente nuevo queda con los lags en NA |
+| Drift | PSI de cada variable contra el entrenamiento, con semáforo y foco en las 20 más importantes |
+| Estrategias | E1, E2, E3 y E4 ([docs/estrategias.md](docs/estrategias.md)). Si una falla, siguen las demás |
+| Salida | `output/churn_<yyyymm>.csv` (abajo) |
+| Medición | Ganancia real de los meses que ya tienen target completo, por estrategia |
+| Reporte | `reporte/reporte.html` y CSV, regenerados desde cero |
+
+Cada etapa se cronometra. El total se compara contra los 15 minutos en el reporte. Todas las
+escrituras son atómicas, así que una corrida cortada no deja archivos a medias. Un mes recién se
+marca como procesado cuando la salida y el reporte quedaron escritos.
+
+**Salida** (`output/churn_<yyyymm>.csv`, ordenada por ranking):
+
+| Columna | Qué es |
+|---|---|
+| `numero_de_cliente`, `probabilidad`, `enviar` | obligatorias. La probabilidad es la de la estrategia usada, corregida por el undersampling |
+| `ranking` | 1 = el cliente con más riesgo |
+| `estrategia` | qué estrategia definió la lista (la oficial, el respaldo o la de emergencia) |
+| `prob_E1` a `prob_E4` | las alternativas |
+| `observacion` | cliente nuevo sin historia, o mes con datos dudosos |
+
+## Robustez
+
+| Situación | Qué hace el pipeline |
+|---|---|
+| Nombre inválido, mes repetido, fuera de orden o contenido idéntico a otro mes | no lo procesa y registra el motivo. Un mes que llega antes de tiempo espera su turno |
+| Columnas faltantes / extra / en otro orden | crea en NA / ignora / reordena, y avisa |
+| Otro separador, coma decimal, sin encabezado | lo interpreta y avisa (sin encabezado solo si la cantidad de columnas coincide) |
+| Valores no numéricos, infinitos | NA y aviso |
+| Filas repetidas, clientes duplicados, filas de otro mes, ids inválidos | deja una fila por cliente y avisa. Si más del 5% de los ids son inválidos, rechaza el archivo |
+| Variable rota (casi toda en cero, nula o constante cuando normalmente no lo está) | pasa a NA ese mes, también como lag de los meses siguientes. En 2019 hay 45 celdas rotas reales, por ejemplo en 201905 y 201910 |
+| **Mes roto:** más de 30 variables rotas, rotas que suman más del 20% de la importancia del modelo, o una cantidad de clientes que cambia más del 20% | usa la estrategia de respaldo (E4), lo marca en la salida y en el reporte, y no lo usa para reentrenar. Si la cantidad de clientes es anómala, los targets que dependen de ese mes tampoco se usan |
+| Probabilidad NaN o fuera de [0, 1] | queda en 0 (no se envía) o se recorta, y avisa |
+| Falla una estrategia | sigue con las demás y usa la siguiente según `orden_si_falla` |
+| Falla inesperada del pipeline | sale igual una lista de emergencia con E1 y el error queda en el log y en el reporte |
+| No queda tiempo para reentrenar | E2 usa el modelo del mes anterior y avisa |
+
+- **Log:** las alertas van a `produccion/alertas.jsonl` (una línea por alerta: qué se detectó y qué
+  hizo el pipeline) y al reporte.
+- **Pruebas:** `tests/` y `simulacion/corromper.py` prueban estos casos con datos sintéticos y con
+  meses reales corrompidos.
+
+## Reporte de seguimiento
+
+Es un HTML autocontenido, regenerado en cada corrida, con los datos en `series.csv`,
+`medicion.csv` y `alertas.csv`.
+
+| Sección | Qué muestra |
+|---|---|
+| **Para decidir en dos minutos** | semáforos con criterios explícitos: tiempo, estado del mes, drift de las 20 variables más importantes, distribución de scores contra 201912, AUC real contra el test de 2019 y si la oficial pierde contra alguna alternativa. Termina con una sugerencia (seguir o revisar el catálogo) |
+| **Ganancia real** (llega con dos meses de atraso) | por estrategia y mes: ganancia, porcentaje de la máxima posible, AUC y BAJA+2 capturadas |
+| **Lo que se sabe el mismo día** | envíos, corte, clientes nuevos, probabilidades, coincidencia entre estrategias, estabilidad de la lista, drift, variables rotas, índice de precios y tiempos |
+| **Alertas** | todas, con lo que hizo el pipeline |
+
+Se publica en un bucket privado. Para darle acceso a alguien:
+`python infra/gcp.py compartir-reporte persona@gmail.com`.
+
+## Decisiones y limitaciones
+
+- **Uso de los datos:** todo se define con 2019. Los meses de 2020 solo entran como meses de
+  producción, para reentrenar y medir.
+- **20% de las CONTINUA:** se entrena con todas las BAJA y el 20% de las CONTINUA, para que
+  reentrenar entre en 15 minutos. La probabilidad se corrige después y el corte es una proporción
+  de clientes.
+- **Un solo mes de test (201910):** con 14 variables rotas y posterior a las PASO. Las diferencias
+  chicas entre estrategias pueden ser ruido.
+- **2019 no puede mostrar mucha inflación acumulada.** E3 queda justificada por diseño.
+- **Umbrales de calidad y de mes roto:** salen de 2019 (el peor mes tuvo 14 variables rotas que
+  pesan ~10% del modelo) y no se probaron con meses rotos "de verdad" de 2020.

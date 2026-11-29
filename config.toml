@@ -60,3 +60,30 @@ max_ids_invalidos = 0.05
 [drift]
 amarillo = 0.10
 rojo = 0.25
+
+[produccion]
+ultimo_mes_inicial = 201912          # producción arranca después del último mes de la definición
+estrategias = ["E1", "E2", "E3", "E4"]   # se corren en este orden (E4 usa a las anteriores)
+oficial = "E2"                       # define la columna enviar
+respaldo = "E4"                      # se usa cuando el mes está roto
+orden_si_falla = ["E2", "E4", "E1", "E3"]
+e2_meses = 10                        # ventana de reentreno: los últimos meses con target completo
+e2_meses_minimos = 6
+e2_semillas = 5
+e2_minuto_limite = 8                 # si a esta altura no empezó a reentrenar, usa el último modelo E2
+limite_minutos = 15
+
+[gcp]
+proyecto = "project-10597ab1-9418-4e5b-89d"
+region = "us-central1"
+zona = "us-central1-a"
+vm = "churn-vm"
+tipo = "n2d-standard-8"
+disco_gb = 50
+imagen_proyecto = "ubuntu-os-cloud"
+imagen_familia = "ubuntu-2404-lts-amd64"
+max_horas_encendida = 6              # red de seguridad: la VM se apaga sola a las 6 h de encendida
+bucket_datos = "project-10597ab1-9418-4e5b-89d-churn-datos"
+bucket_reporte = "project-10597ab1-9418-4e5b-89d-churn-reporte"
+cuenta_servicio = "churn-vm"
+repo = "TURRIvalentin/dmeyf2026-pipeline-churn"

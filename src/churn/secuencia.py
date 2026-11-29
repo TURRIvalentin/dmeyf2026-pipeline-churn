@@ -49,7 +49,7 @@ def validar(ruta_archivo: Path, registro: dict) -> int:
 
 def marcar(ruta: Path, registro: dict, mes: int, ruta_archivo: Path, estado: str) -> dict:
     """Se llama al final, cuando la salida y el reporte ya quedaron escritos."""
-    nuevo = {'ultimo_mes': mes, 'procesados': dict(registro['procesados'])}
+    nuevo = {**registro, 'ultimo_mes': mes, 'procesados': dict(registro['procesados'])}
     nuevo['procesados'][str(mes)] = {
         'archivo': Path(ruta_archivo).name, 'sha256': archivos.sha256(ruta_archivo), 'estado': estado,
         'ts': datetime.now(timezone.utc).isoformat(timespec='seconds')}
