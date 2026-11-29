@@ -1,0 +1,13 @@
+# Configuración de la app (app/app.py). Streamlit la lee desde la carpeta donde se lanza (la raíz del repo).
+[server]
+address = "127.0.0.1"      # solo esta PC: la app no se publica en la red ni en internet
+port = 8501
+maxUploadSize = 400        # MB. Un mes completo pesa ~90 MB
+headless = false
+
+[browser]
+gatherUsageStats = false
+serverAddress = "localhost"
+
+[client]
+toolbarMode = "minimal"

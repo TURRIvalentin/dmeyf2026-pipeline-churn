@@ -11,6 +11,7 @@ Uso: python infra/gcp.py <comando> [argumentos]
     crear-vm                 crea la VM (tiene costo mientras está encendida)
     preparar-vm              instala Python y el repo en la VM (necesita gh para la clave del repo)
     subir-datos              sube datos/ al bucket (sin el crudo)
+    publicar-clave-host      la VM publica su clave de host (Windows: SSH sin preguntas al cambiar la IP)
 
   Cada vez:
     encender | apagar | estado
@@ -31,11 +32,15 @@ Uso: python infra/gcp.py <comando> [argumentos]
     ensayo/ en los buckets y ~/datos_ensayo en la VM.
 """
 import argparse
+import base64
+import binascii
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -75,18 +80,63 @@ def _gcloud() -> str:
     raise SystemExit('No encuentro gcloud: instalarlo o indicar la ruta en la variable GCLOUD')
 
 
+# Adónde va lo que muestran los comandos, línea por línea: la consola, o la app (que lo reemplaza para
+# mostrarlo en vivo).
+salida = print
+ENTORNO = {**os.environ, 'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'}
+WINDOWS = os.name == 'nt'          # gcloud usa PuTTY (plink) en Windows y OpenSSH en el resto
+
+
 def gc(*args, chequear=True, capturar=False, mostrar=True) -> subprocess.CompletedProcess:
+    """Corre gcloud. Sin `capturar`, la salida se pasa en vivo a `salida`; con `capturar`, se devuelve."""
     cmd = [_gcloud(), *args, f'--project={G["proyecto"]}']
     if mostrar:
-        print('$ gcloud ' + ' '.join(args), flush=True)
-    r = subprocess.run(cmd, capture_output=capturar, text=True)
+        salida('$ gcloud ' + ' '.join(args))
+    comun = dict(text=True, encoding='utf-8', errors='replace', stdin=subprocess.DEVNULL, env=ENTORNO)
+    if capturar:
+        r = subprocess.run(cmd, capture_output=True, **comun)
+    else:
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1, **comun) as p:
+            for linea in p.stdout:
+                salida(linea.rstrip('\r\n'))
+        r = subprocess.CompletedProcess(cmd, p.returncode)
     if chequear and r.returncode != 0:
         raise SystemExit(f'falló (código {r.returncode})' + (f': {r.stderr.strip()[-800:]}' if capturar else ''))
     return r
 
 
+def huella_host() -> str | None:
+    """Huella SHA256 de la clave ed25519 de la VM, leída por la API de Compute (guest attributes: la
+    publica el agente de la VM al arrancar). None si todavía no está publicada."""
+    r = gc('compute', 'instances', 'get-guest-attributes', G['vm'], f'--zone={G["zona"]}', '--query-path=hostkeys/',
+           '--format=json', chequear=False, capturar=True, mostrar=False)
+    try:
+        for item in json.loads(r.stdout or '[]'):
+            if item.get('namespace') == 'hostkeys' and item.get('key') == 'ssh-ed25519':
+                blob = base64.b64decode(item['value'].split()[0], validate=True)
+                return 'SHA256:' + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip('=')
+    except (ValueError, KeyError, binascii.Error):
+        pass
+    return None
+
+
+def _flags_clave_host() -> list[str]:
+    """En Windows, gcloud usa PuTTY, que recuerda la clave del host por IP y vuelve a preguntar cada vez
+    que la VM arranca con otra IP. Se le pasa la huella exacta de la clave (obtenida por la API, no por la
+    red), así no pregunta y sigue verificando la identidad de la VM. En Linux y Cloud Shell, gcloud usa
+    OpenSSH con un alias fijo por instancia y no hace falta."""
+    if not WINDOWS:
+        return []
+    huella = huella_host()
+    if huella is None:
+        salida('(aviso: la VM todavía no publicó su clave; PuTTY puede preguntar por la clave del host)')
+        return []
+    return [f'--ssh-flag=-hostkey {huella}']
+
+
 def ssh(comando: str, chequear=True) -> subprocess.CompletedProcess:
-    return gc('compute', 'ssh', G['vm'], f'--zone={G["zona"]}', '--quiet', f'--command={comando}', chequear=chequear)
+    return gc('compute', 'ssh', G['vm'], f'--zone={G["zona"]}', '--quiet', *_flags_clave_host(),
+              f'--command={comando}', chequear=chequear)
 
 
 def existe(*args) -> bool:
@@ -123,8 +173,18 @@ def crear_vm(a):
        f'--image-family={G["imagen_familia"]}', f'--image-project={G["imagen_proyecto"]}',
        f'--boot-disk-size={G["disco_gb"]}GB', '--boot-disk-type=pd-balanced', f'--service-account={SA}',
        '--scopes=cloud-platform', f'--max-run-duration={G["max_horas_encendida"]}h',
-       '--instance-termination-action=STOP')
+       '--instance-termination-action=STOP', *METADATA_CLAVE_HOST)
     print('VM creada y ENCENDIDA. Apagarla con: python infra/gcp.py apagar')
+
+
+# La VM publica su clave pública de host en cada arranque (ver infra/publicar_clave_host.sh y _flags_clave_host).
+METADATA_CLAVE_HOST = ('--metadata=enable-guest-attributes=TRUE',
+                       f'--metadata-from-file=startup-script={RAIZ / "infra" / "publicar_clave_host.sh"}')
+
+
+def publicar_clave_host(_=None):
+    """Instala el script de arranque que publica la clave de host. Sin costo; vale desde el próximo arranque."""
+    gc('compute', 'instances', 'add-metadata', G['vm'], f'--zone={G["zona"]}', *METADATA_CLAVE_HOST)
 
 
 def preparar_vm(_):
@@ -153,70 +213,131 @@ def subir_datos(_):
             gc('storage', 'rsync', str(carpeta), f'{BUCKET}/{carpeta.name}', '--recursive')
 
 
-def encender(_):
+# ----------------------------------------------------------------------------- operación
+# Funciones que devuelven valores: las usan la línea de comandos (abajo) y la app (app/app.py).
+
+def encender(_=None):
     gc('compute', 'instances', 'start', G['vm'], f'--zone={G["zona"]}')
 
 
-def apagar(_):
+def apagar(_=None):
     gc('compute', 'instances', 'stop', G['vm'], f'--zone={G["zona"]}')
 
 
-def _vm_encendida() -> bool:
+def estado_vm() -> str:
+    """RUNNING, TERMINATED, STAGING, STOPPING... o DESCONOCIDO si no se pudo consultar."""
     r = gc('compute', 'instances', 'describe', G['vm'], f'--zone={G["zona"]}', '--format=value(status)',
            chequear=False, capturar=True, mostrar=False)
-    return r.stdout.strip() == 'RUNNING'
+    return r.stdout.strip() or 'DESCONOCIDO'
 
+
+def _vm_encendida() -> bool:
+    return estado_vm() == 'RUNNING'
+
+
+def esperar_ssh(intentos: int = 12, pausa: float = 10) -> bool:
+    """Después de encender, la VM tarda alrededor de un minuto en aceptar SSH."""
+    for i in range(intentos):
+        if ssh('true', chequear=False).returncode == 0:
+            return True
+        salida(f'(la VM todavía no acepta SSH; reintento {i + 1} de {intentos})')
+        time.sleep(pausa)
+    return False
+
+
+def leer_json_bucket(ruta: str, ensayo: bool) -> dict | None:
+    """Lee un JSON del estado (ruta relativa al bucket del entorno). Solo lectura."""
+    r = gc('storage', 'cat', f'{bucket(ensayo)}/{ruta}', chequear=False, capturar=True, mostrar=False)
+    return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+
+
+def registro(ensayo: bool) -> dict | None:
+    return leer_json_bucket('produccion/registro.json', ensayo)
+
+
+def resumen_mes(mes: int, ensayo: bool) -> dict | None:
+    return leer_json_bucket(f'produccion/meses/{mes}/resumen.json', ensayo)
+
+
+def subir_archivo(ruta: Path, ensayo: bool) -> str:
+    ruta = Path(ruta)
+    if not ruta.is_file():
+        raise SystemExit(f'No existe {ruta}')
+    destino = f'{bucket(ensayo)}/input/{ruta.name}'
+    gc('storage', 'cp', str(ruta), destino)
+    return destino
+
+
+def comando_correr(ensayo: bool) -> str:
+    script = f'{DIR_REPO}/produccion/correr.sh'
+    if not ensayo:
+        return f'bash {script}'
+    # La carpeta de la VM se borra en cada corrida: el estado del ensayo sale siempre del bucket.
+    # Sin comillas, "&&" ni "|": en Windows el comando pasa por cmd.exe.
+    return (f'rm -rf {DATOS_VM_ENSAYO}; CHURN_DATOS={DATOS_VM_ENSAYO} CHURN_BUCKET={bucket(True)} '
+            f'CHURN_REPORTE={bucket_reporte(True)} bash {script}')
+
+
+CODIGOS = {0: 'procesado, o nada para procesar', 2: 'salida de emergencia', 3: 'archivo rechazado',
+           4: 'no se pudo leer el bucket'}
+
+
+def correr_mes(ensayo: bool) -> int:
+    """Corre el pipeline en la VM y devuelve el código (ver CODIGOS)."""
+    return ssh(comando_correr(ensayo), chequear=False).returncode
+
+
+def carpeta_salidas(ensayo: bool) -> Path:
+    return RAIZ / ('salidas_ensayo' if ensayo else 'salidas')
+
+
+def bajar_archivo_salida(mes: int, ensayo: bool) -> Path:
+    carpeta = carpeta_salidas(ensayo)
+    carpeta.mkdir(exist_ok=True)
+    gc('storage', 'cp', f'{bucket(ensayo)}/output/churn_{mes}.csv', str(carpeta))
+    return carpeta / f'churn_{mes}.csv'
+
+
+def url_reporte(ensayo: bool) -> str:
+    prefijo = f'{ENSAYO}/' if ensayo else ''
+    return f'https://storage.cloud.google.com/{G["bucket_reporte"]}/{prefijo}reporte.html'
+
+
+# ----------------------------------------------------------------------------- línea de comandos
 
 def estado(a):
     gc('compute', 'instances', 'describe', G['vm'], f'--zone={G["zona"]}', '--format=value(status,machineType.basename())')
-    r = gc('storage', 'cat', f'{bucket(a.ensayo)}/produccion/registro.json', chequear=False, capturar=True)
+    reg = registro(a.ensayo)
     entorno = 'ENSAYO' if a.ensayo else 'producción'
-    if r.returncode != 0:
-        print(f'{entorno}: no hay registro todavía')
+    if reg is None:
+        salida(f'{entorno}: no hay registro todavía')
         return
-    reg = json.loads(r.stdout)
     procesados = ', '.join(f'{m} ({v["estado"]})' for m, v in sorted(reg.get('procesados', {}).items()) if m >= '202001')
-    print(f'{entorno}: último mes procesado {reg.get("ultimo_mes")} | desde 202001: {procesados or "ninguno"} | '
-          f'rechazos registrados: {len(reg.get("rechazos", {}))}')
+    salida(f'{entorno}: último mes procesado {reg.get("ultimo_mes")} | desde 202001: {procesados or "ninguno"} | '
+           f'rechazos registrados: {len(reg.get("rechazos", {}))}')
 
 
 def subir_input(a):
-    ruta = Path(a.archivo)
-    if not ruta.is_file():
-        raise SystemExit(f'No existe {ruta}')
-    gc('storage', 'cp', str(ruta), f'{bucket(a.ensayo)}/input/{ruta.name}')
+    subir_archivo(Path(a.archivo), a.ensayo)
 
 
 def correr(a):
-    script = f'{DIR_REPO}/produccion/correr.sh'
-    if a.ensayo:
-        # La carpeta de la VM se borra en cada corrida: el estado del ensayo sale siempre del bucket.
-        # Sin comillas, "&&" ni "|": en Windows el comando pasa por cmd.exe.
-        comando = (f'rm -rf {DATOS_VM_ENSAYO}; CHURN_DATOS={DATOS_VM_ENSAYO} CHURN_BUCKET={bucket(True)} '
-                   f'CHURN_REPORTE={bucket_reporte(True)} bash {script}')
-    else:
-        comando = f'bash {script}'
-    r = ssh(comando, chequear=False)
-    print(f'código {r.returncode}: 0 procesado o nada que hacer, 2 salida de emergencia, 3 archivo rechazado, '
-          '4 no se pudo leer el bucket')
-    sys.exit(r.returncode)
+    codigo = correr_mes(a.ensayo)
+    salida(f'código {codigo}: ' + '; '.join(f'{k} {v}' for k, v in CODIGOS.items()))
+    sys.exit(codigo)
 
 
 def bajar_salida(a):
-    destino = '.'
-    if a.ensayo:
-        destino = 'salidas_ensayo'
-        Path(destino).mkdir(exist_ok=True)
-    gc('storage', 'cp', f'{bucket(a.ensayo)}/output/churn_{a.mes}.csv', destino)
+    salida(f'salida en {bajar_archivo_salida(int(a.mes), a.ensayo)}')
 
 
-def reiniciar_ensayo(_):
+def reiniciar_ensayo(_=None):
     """Deja ensayo/ como una copia exacta del estado de producción actual. Producción solo se LEE."""
     for b in (BUCKET, REPORTE):
         gc('storage', 'rm', solo_ensayo(f'{b}/{ENSAYO}/**'), chequear=False)   # si no había nada, avisa y sigue
     for carpeta in COPIA_ENSAYO:
         gc('storage', 'rsync', f'{BUCKET}/{carpeta}', solo_ensayo(f'{bucket(True)}/{carpeta}'), '--recursive')
-    print('Ensayo reiniciado con el estado de producción. La carpeta de la VM se limpia sola en cada corrida.')
+    salida('Ensayo reiniciado con el estado de producción. La carpeta de la VM se limpia sola en cada corrida.')
     estado(argparse.Namespace(ensayo=True))
 
 
@@ -226,11 +347,11 @@ def borrar_ensayo(_):
     if _vm_encendida():
         ssh(f'rm -rf {DATOS_VM_ENSAYO}')
     else:
-        print(f'La VM está apagada: {DATOS_VM_ENSAYO} queda en su disco (no se usa). Para borrarlo, con la VM '
-              f'encendida: python infra/gcp.py borrar-ensayo')
+        salida(f'La VM está apagada: {DATOS_VM_ENSAYO} queda en su disco (no se usa). Para borrarlo, con la VM '
+               f'encendida: python infra/gcp.py borrar-ensayo')
 
 
-def actualizar_codigo(_):
+def actualizar_codigo(_=None):
     ssh(f'git -C {DIR_REPO} pull --ff-only')
 
 
@@ -239,8 +360,7 @@ def abrir_ssh(_):
 
 
 def link_reporte(a):
-    prefijo = f'{ENSAYO}/' if getattr(a, 'ensayo', False) else ''
-    print(f'https://storage.cloud.google.com/{G["bucket_reporte"]}/{prefijo}reporte.html')
+    salida(url_reporte(getattr(a, 'ensayo', False)))
 
 
 def compartir_reporte(a):
@@ -255,7 +375,7 @@ COMANDOS = {'habilitar-apis': habilitar_apis, 'crear-buckets': crear_buckets,
             'subir-input': subir_input, 'correr': correr, 'bajar-salida': bajar_salida,
             'actualizar-codigo': actualizar_codigo, 'ssh': abrir_ssh, 'link-reporte': link_reporte,
             'compartir-reporte': compartir_reporte, 'reiniciar-ensayo': reiniciar_ensayo,
-            'borrar-ensayo': borrar_ensayo}
+            'borrar-ensayo': borrar_ensayo, 'publicar-clave-host': publicar_clave_host}
 CON_ENSAYO = ('subir-input', 'correr', 'bajar-salida', 'link-reporte', 'estado')
 
 if __name__ == '__main__':

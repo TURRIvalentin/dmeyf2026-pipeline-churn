@@ -8,6 +8,34 @@ Hay dos pipelines:
 - **Producción:** procesa un mes por corrida, en menos de 15 minutos. Corre cuatro estrategias,
   entrega la lista de la oficial y actualiza un reporte de seguimiento.
 
+## Operarlo: la app (sin terminal)
+
+**Doble clic en `app.bat`** (la primera vez: `python -m pip install -r requirements-app.txt`). Se abre
+en el navegador, en `http://localhost:8501`. Corre solo en esta PC: no se publica.
+
+1. Arriba, **en grande, el modo**: arranca en **ENSAYO** (prefijo `ensayo/`, no toca producción).
+   Pasar a **PRODUCCIÓN** pide escribir `PRODUCCION` para confirmar.
+2. **VM:** muestra su estado, con botones Prender y Apagar.
+3. **Reiniciar ensayo** (solo en modo ensayo): deja el ensayo igual al estado de producción actual.
+4. **Arrastrar el `<yyyymm>.csv` y tocar Procesar.** La app:
+   1. prende la VM si hace falta;
+   2. actualiza el código;
+   3. sube el archivo a `input/`;
+   4. corre el pipeline;
+   5. baja la salida.
+
+   Muestra el avance por etapas y un cronómetro contra los 15 minutos.
+5. **Resultado:**
+   - el mes y el estado (ok, alerta, roto o rechazado, con el motivo);
+   - la estrategia usada, los envíos y el tiempo;
+   - el botón para descargar `churn_<mes>.csv` y el link al reporte.
+6. **Abajo:**
+   - los meses ya procesados según el registro;
+   - la salida cruda de gcloud, en un desplegable cerrado.
+
+La app no tiene lógica propia: usa las funciones de `infra/gcp.py` (a través de `app/operacion.py`).
+Los comandos de la terminal siguen disponibles como respaldo ([docs/runbook.md](docs/runbook.md)).
+
 ## Arquitectura
 
 ```
@@ -36,7 +64,8 @@ VM Compute Engine ───── lee y escribe con su cuenta de servicio (sin c
 | `entrenamiento/` | pasos 01 a 04 (solo 2019) |
 | `produccion/` | `procesar.py` (el pipeline) y `correr.sh` (la corrida en la VM con el bucket) |
 | `simulacion/` | genera los meses 202001–202006, simula la secuencia y prueba meses corrompidos |
-| `infra/` | `gcp.py` (buckets, VM, correr, reporte) y `preparar_vm.sh` |
+| `infra/` | `gcp.py` (buckets, VM, correr, reporte, entorno de ensayo) y `preparar_vm.sh` |
+| `app/` y `app.bat` | la app local de Streamlit para operar sin terminal (usa `infra/gcp.py`) |
 | `tests/` | unitarios, meses reales corrompidos y producción de punta a punta con datos sintéticos |
 | `docs/` | [esquema de meses](docs/esquema_meses.md), [estrategias](docs/estrategias.md), [runbook](docs/runbook.md) |
 

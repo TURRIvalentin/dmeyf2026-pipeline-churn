@@ -3,7 +3,8 @@
 Se reemplaza gcloud por una función que anota cada comando: no se conecta a nada.
 """
 import argparse
-import importlib.util
+import base64
+import hashlib
 import os
 import shutil
 import subprocess
@@ -12,51 +13,16 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-RAIZ = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location('gcp', RAIZ / 'infra' / 'gcp.py')
-gcp = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(gcp)
-
-ENSAYO_DATOS, ENSAYO_REPORTE = f'{gcp.BUCKET}/ensayo/', f'{gcp.REPORTE}/ensayo/'
+from ayudas_gcp import RAIZ, GcloudFalso, es_produccion, escrituras, gcp
 
 
 @pytest.fixture
-def comandos(monkeypatch):
-    """Anota los comandos de gcloud y de ssh en lugar de correrlos."""
-    anotados = {'gc': [], 'ssh': []}
-    registro = '{"ultimo_mes": 202006, "procesados": {"202006": {"estado": "roto"}}, "rechazos": {}}'
-
-    def gc(*args, **_):
-        anotados['gc'].append(list(args))
-        return SimpleNamespace(returncode=0, stdout=registro if args[:2] == ('storage', 'cat') else 'RUNNING')
-
-    def ssh(comando, **_):
-        anotados['ssh'].append(comando)
-        return SimpleNamespace(returncode=0)
-    monkeypatch.setattr(gcp, 'gc', gc)
-    monkeypatch.setattr(gcp, 'ssh', ssh)
-    return anotados
-
-
-def escrituras(cmds: list[list[str]]) -> list[str]:
-    """Destinos que un comando de gcloud storage modifica: lo que borra rm y el destino de cp y rsync."""
-    out = []
-    for c in cmds:
-        if c[:1] != ['storage']:
-            continue
-        posicionales = [x for x in c[2:] if not x.startswith('-')]
-        if c[1] == 'rm':
-            out += posicionales
-        elif c[1] in ('cp', 'rsync'):
-            out.append(posicionales[-1])
-    return out
-
-
-def es_produccion(url: str) -> bool:
-    """Toda URL de los buckets que no sea ensayo/ o algo adentro de ensayo/."""
-    url = url if url.endswith('/') else url + '/'
-    return url.startswith('gs://') and not (url.startswith(ENSAYO_DATOS) or url.startswith(ENSAYO_REPORTE))
+def comandos(monkeypatch, tmp_path):
+    """Anota los comandos de gcloud y de ssh en lugar de correrlos. Las salidas bajan a tmp_path."""
+    monkeypatch.setattr(gcp, 'RAIZ', tmp_path)
+    f = GcloudFalso(estado_vm='RUNNING', registros=[
+        {'ultimo_mes': 202006, 'procesados': {'202006': {'estado': 'roto'}}, 'rechazos': {}}]).instalar(monkeypatch)
+    return {'gc': f.gc_cmds, 'ssh': f.ssh_cmds}
 
 
 def test_reiniciar_y_borrar_ensayo_no_tocan_produccion(comandos, monkeypatch):
@@ -85,7 +51,7 @@ def test_comandos_con_ensayo_usan_el_prefijo(comandos, tmp_path, monkeypatch, ca
         gcp.correr(e)
     gc = comandos['gc']
     assert gc[0][-1] == f'{gcp.BUCKET}/ensayo/input/202007.csv'
-    assert gc[1][2] == f'{gcp.BUCKET}/ensayo/output/churn_202007.csv' and gc[1][3] == 'salidas_ensayo'
+    assert gc[1][2] == f'{gcp.BUCKET}/ensayo/output/churn_202007.csv' and gc[1][3] == str(tmp_path / 'salidas_ensayo')
     assert [c for c in gc if c[:2] == ['storage', 'cat']][0][2] == f'{gcp.BUCKET}/ensayo/produccion/registro.json'
     assert not [d for d in escrituras(gc) if es_produccion(d)]
     salida = capsys.readouterr().out
@@ -112,6 +78,46 @@ def test_proteccion_rechaza_todo_lo_que_no_es_ensayo(url):
     with pytest.raises(SystemExit, match='PROTECCIÓN'):
         gcp.solo_ensayo(url)
     assert gcp.solo_ensayo(f'{gcp.BUCKET}/ensayo/historia') and gcp.solo_ensayo(f'{gcp.REPORTE}/ensayo/**')
+
+
+def test_clave_del_host_por_la_api_y_flag_de_plink(monkeypatch):
+    """En Windows, plink recibe la huella de la clave (leída por la API): no pregunta al cambiar la IP."""
+    import json
+    blob = b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20' + bytes(range(32))
+    esperado = 'SHA256:' + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip('=')
+    atributos = json.dumps([{'namespace': 'hostkeys', 'key': 'ssh-rsa', 'value': 'AAAAB3Nza'},
+                            {'namespace': 'hostkeys', 'key': 'ssh-ed25519',
+                             'value': base64.b64encode(blob).decode() + '\nbasura'}])
+    llamadas = []
+
+    def gc(*args, **_):
+        llamadas.append(list(args))
+        return SimpleNamespace(returncode=0, stdout=atributos if 'get-guest-attributes' in args else '')
+    monkeypatch.setattr(gcp, 'gc', gc)
+    assert gcp.huella_host() == esperado
+
+    monkeypatch.setattr(gcp, 'WINDOWS', True)
+    gcp.ssh('ls')
+    assert f'--ssh-flag=-hostkey {esperado}' in llamadas[-1] and '--command=ls' in llamadas[-1]
+    monkeypatch.setattr(gcp, 'WINDOWS', False)            # Linux / Cloud Shell: OpenSSH, sin flag
+    gcp.ssh('ls')
+    assert not [x for x in llamadas[-1] if x.startswith('--ssh-flag')]
+
+    for malo in ('[]', '[{"namespace": "hostkeys", "key": "ssh-ed25519", "value": "no es base64!!"}]', 'no json'):
+        monkeypatch.setattr(gcp, 'gc', lambda *a, m=malo, **k: SimpleNamespace(returncode=0, stdout=m))
+        assert gcp.huella_host() is None
+
+
+def test_script_de_arranque_publica_solo_la_clave_publica(monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(gcp, 'gc', lambda *a, **k: llamadas.append(list(a)))
+    gcp.publicar_clave_host()
+    (cmd,) = llamadas
+    assert cmd[:3] == ['compute', 'instances', 'add-metadata'] and '--metadata=enable-guest-attributes=TRUE' in cmd
+    script = Path(next(x for x in cmd if x.startswith('--metadata-from-file=startup-script=')).split('=', 2)[2])
+    texto = script.read_text(encoding='utf-8')
+    assert script.exists() and 'ssh_host_ed25519_key.pub' in texto and 'guest-attributes/hostkeys/ssh-ed25519' in texto
+    assert '_key ' not in texto and not texto.rstrip().endswith('_key')     # nunca la clave privada
 
 
 def test_produccion_no_baja_ni_sube_el_ensayo():

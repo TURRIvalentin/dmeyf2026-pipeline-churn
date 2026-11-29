@@ -1,0 +1,3 @@
+# Solo para la app local (app.bat). La VM no la necesita: usa requirements.txt.
+-r requirements.txt
+streamlit==1.57.0

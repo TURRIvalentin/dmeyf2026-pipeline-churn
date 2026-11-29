@@ -1,34 +1,66 @@
 # Runbook: día de la clase (202007, 202008 y 202009, de a uno)
 
+## Con la app (recomendado)
+
+Doble clic en **`app.bat`**, en la raíz del repo. La primera vez hay que instalar las dependencias:
+`python -m pip install -r requirements-app.txt`. La app se abre en `http://localhost:8501` y corre
+solo en esta PC.
+
+**Antes de la clase:**
+1. Cambiar el modo a **PRODUCCIÓN**: elegirlo, escribir `PRODUCCION` y confirmar. El cartel de
+   arriba tiene que decir **MODO PRODUCCIÓN** en rojo.
+2. Tocar **Prender**, esperar a que el estado diga **RUNNING** y tocar **Actualizar estado**.
+
+**Por cada mes que nos dan:**
+1. Guardar el archivo con el nombre exacto `<yyyymm>.csv` (ej. `202007.csv`).
+2. Arrastrarlo a la zona de archivos y tocar **Procesar en PRODUCCIÓN**.
+3. Mirar el avance: las etapas y el cronómetro contra 15:00.
+4. En **Resultado**, revisar:
+   - el estado (ok, alerta, roto o rechazado, con el motivo);
+   - la estrategia y los envíos;
+   - el tiempo.
+
+   Después: **Descargar churn_<mes>.csv** y **Abrir el reporte**.
+
+**Al terminar:** tocar **Apagar** y verificar que el estado diga **TERMINATED**.
+
+| Estado en la app | Qué significa | Qué hacer |
+|---|---|---|
+| ok / alerta | procesado. "alerta" trae avisos, que aparecen en la tabla de alertas | entregar la salida y mirar el reporte |
+| roto | procesado con la estrategia de respaldo (E4). La salida viene marcada | entregar la salida y explicar qué se rompió (alertas) |
+| rechazado | el archivo no se procesó (nombre, orden, repetido o ilegible). El motivo aparece en pantalla | corregir y volver a arrastrar |
+| en espera | llegó un mes posterior al que toca | subir primero el mes que falta |
+| sin cambios | ese mismo archivo ya estaba procesado | nada |
+| error o emergencia | falla inesperada. Si llegó a correr, hay una lista de emergencia con E1 | entregar esa salida y abrir "Salida cruda de gcloud" |
+
+Para ensayar sin tocar producción: modo **ENSAYO**, más **Reiniciar ensayo**. El detalle está en
+[simulacro.md](simulacro.md).
+
+## Con la terminal (respaldo)
+
 Necesitás una de estas dos cosas:
 - **gcloud** con la sesión iniciada (`gcloud auth login`) y el repo clonado;
 - la **Cloud Shell** de la consola de Google Cloud, que ya trae todo: botón `>_` arriba a la
   derecha y `git clone` del repo.
 
-Todos los comandos se corren desde la carpeta del repo. Para ensayar sin tocar producción, ver
-[simulacro.md](simulacro.md) (entorno de ensayo con `--ensayo`).
+Todos los comandos se corren desde la carpeta del repo. Para ensayar, agregar `--ensayo` (ver
+[simulacro.md](simulacro.md)).
 
-## Antes de la clase (5 minutos)
+### Antes de la clase (5 minutos)
 ```
 python infra/gcp.py encender
 python infra/gcp.py actualizar-codigo
-python infra/gcp.py estado              # tiene que decir RUNNING
+python infra/gcp.py estado              # tiene que decir RUNNING y el último mes procesado
 ```
 La VM tarda alrededor de un minuto en aceptar conexiones.
 
-## Por cada mes que nos dan
-1. Guardar el archivo con el nombre exacto `<yyyymm>.csv` (ej. `202007.csv`).
-2. Subirlo y correr:
-   ```
-   python infra/gcp.py subir-input 202007.csv
-   python infra/gcp.py correr
-   ```
-   Al final muestra el estado del mes, la estrategia usada, los envíos y el tiempo total.
-3. Bajar la salida y abrir el reporte:
-   ```
-   python infra/gcp.py bajar-salida 202007
-   python infra/gcp.py link-reporte
-   ```
+### Por cada mes que nos dan
+```
+python infra/gcp.py subir-input 202007.csv
+python infra/gcp.py correr
+python infra/gcp.py bajar-salida 202007    # queda en salidas/
+python infra/gcp.py link-reporte
+```
 
 | Código de `correr` | Qué significa | Qué hacer |
 |---|---|---|
@@ -42,7 +74,7 @@ menos, otro separador o variables rotas. Rechaza lo que no se puede usar: un mes
 de orden, o un archivo ilegible. Si el mes está "roto", entrega igual la lista con la estrategia de
 respaldo y lo marca en la salida y en el reporte.
 
-## Al terminar
+### Al terminar
 ```
 python infra/gcp.py apagar
 python infra/gcp.py estado              # tiene que decir TERMINATED
@@ -51,6 +83,9 @@ Por las dudas, la VM se apaga sola a las 6 horas de encendida.
 
 ## Si algo falla
 - **No responde el SSH:** esperar un minuto después de encender; probar `python infra/gcp.py ssh`.
+- **PuTTY pregunta por la clave del host (Windows):** la app y `gcp.py` le pasan a PuTTY la huella
+  de la clave, leída por la API de Compute. Para eso, la VM tiene que publicarla:
+  `python infra/gcp.py publicar-clave-host` (una sola vez; toma efecto al prender la VM).
 - **Hay que reprocesar un mes porque cambió el código:** pedirle a quien conozca el pipeline que
   borre el mes de `produccion/registro.json` en el bucket. No hace falta para un archivo nuevo: un
   archivo con otro contenido se rechaza solo si su mes ya se procesó.

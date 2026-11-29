@@ -1,3 +1,4 @@
 # El código corre en Linux (la VM): todo con saltos de línea LF, también al editar en Windows.
 * text=auto eol=lf
 *.sh text eol=lf
+*.bat text eol=crlf
