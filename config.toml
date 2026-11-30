@@ -94,6 +94,11 @@ imagen_proyecto = "ubuntu-os-cloud"
 imagen_familia = "ubuntu-2404-lts-amd64"
 max_horas_encendida = 6              # red de seguridad: la VM se apaga sola a las 6 h de encendida
 costo_hora_usd = 0.34                # aproximado, n2d-standard-8 bajo demanda en us-central1 (solo para mostrar)
+usuario_vm = "valen"                 # usuario de la VM con el repo, el entorno y ~/datos (todos entran con ese)
+# App en Cloud Run (python infra/gcp.py deploy-app / baja-app). Acceso por link con clave.
+app_servicio = "churn-app"
+app_cuenta = "churn-app"
+bucket_subidas = "project-10597ab1-9418-4e5b-89d-churn-app-subidas"   # subida directa del navegador; se borra a 1 día
 bucket_datos = "project-10597ab1-9418-4e5b-89d-churn-datos"
 bucket_reporte = "project-10597ab1-9418-4e5b-89d-churn-reporte"
 cuenta_servicio = "churn-vm"

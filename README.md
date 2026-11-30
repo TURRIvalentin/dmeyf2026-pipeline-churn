@@ -36,6 +36,23 @@ en el navegador, en `http://localhost:8501`. Corre solo en esta PC: no se public
 La app no tiene lógica propia: usa las funciones de `infra/gcp.py` (a través de `app/operacion.py`).
 Los comandos de la terminal siguen disponibles como respaldo ([docs/runbook.md](docs/runbook.md)).
 
+### La misma app en Cloud Run (para el equipo, por un tiempo)
+
+`python infra/gcp.py deploy-app` la despliega y muestra el **link con clave** para compartir:
+`https://…run.app/?clave=…`. Sin la clave no muestra nada ni consulta el proyecto. No hay login.
+
+| Tema | Cómo |
+|---|---|
+| Permisos | Cuenta de servicio propia, `churn-app`, sin claves en archivos. Tiene objetos de los buckets, prender y apagar **solo** `churn-vm`, SSH a la VM (como el usuario `valen`, con clave temporal de 8 h), firmar URLs y lectura de Compute. La lista está en `gcp.permisos_app()` |
+| Archivos de 90 MB | Cloud Run acepta pedidos de hasta 32 MB. Por eso el navegador sube el archivo directo al bucket de subidas con una URL firmada de 30 min (`app/subida/`). La app lo trae y sigue igual que en local. El bucket borra todo lo que tiene más de un día |
+| Igual que la local | Misma pantalla, misma confirmación para producción, misma separación ensayo/producción y la misma protección. Además hay un candado: un mes a la vez, aunque haya varias personas |
+| Datos | Nunca entran a la imagen: `.gcloudignore` excluye `datos/`, salidas y CSV (hay un test con la lista real de lo que se sube) |
+| Costo | Mínimo 0 y máximo 1 instancia: sin uso no cuesta nada. Con uso, ~0,08 USD por hora de instancia, cubiertas por la capa gratuita, y ~0,07 USD por mes de imagen. Aparte, la VM como siempre |
+| Cambiar la clave | `python infra/gcp.py deploy-app --nueva-clave` (el link viejo deja de andar) |
+| Dar de baja | `python infra/gcp.py baja-app --si`: borra el servicio, la imagen, el bucket de subidas, la cuenta y sus permisos, y las claves SSH que dejó en la VM. No toca datos ni estados |
+
+`app.bat` sigue funcionando igual en local.
+
 ## Arquitectura
 
 ```

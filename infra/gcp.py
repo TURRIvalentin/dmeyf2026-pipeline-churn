@@ -13,6 +13,10 @@ Uso: python infra/gcp.py <comando> [argumentos]
     subir-datos              sube datos/ al bucket (sin el crudo)
     publicar-clave-host      la VM publica su clave de host (Windows: SSH sin preguntas al cambiar la IP)
 
+  App en Cloud Run (link con clave, sin login):
+    deploy-app [--nueva-clave]  despliega o actualiza la app y muestra el link para compartir
+    baja-app --si               borra todo lo creado para la app (servicio, imagen, bucket de subidas, cuenta)
+
   Cada vez:
     encender | apagar | estado
     subir-input ARCHIVO      copia el archivo del mes a input/ del bucket
@@ -37,6 +41,9 @@ import binascii
 import hashlib
 import json
 import os
+import secrets
+import tempfile
+import uuid
 import shutil
 import subprocess
 import sys
@@ -55,6 +62,11 @@ ENSAYO = 'ensayo'
 DATOS_VM, DATOS_VM_ENSAYO = '$HOME/datos', '$HOME/datos_ensayo'
 # Lo que se copia de producción al reiniciar el ensayo (input/ y output/ no: el registro ya tiene los hashes).
 COPIA_ENSAYO = ('catalogo', 'definicion', 'historia', 'target', 'produccion', 'resultados')
+# App en Cloud Run: corre con su propia cuenta de servicio y sube los archivos a un bucket aparte.
+NUBE = bool(os.environ.get('CHURN_NUBE'))                      # lo define la imagen de Cloud Run (Dockerfile)
+SA_APP = f'{G["app_cuenta"]}@{G["proyecto"]}.iam.gserviceaccount.com'
+SUBIDAS = f'gs://{G["bucket_subidas"]}'
+VM_SSH = f'{G["usuario_vm"]}@{G["vm"]}'          # el usuario de la VM que tiene el repo, el entorno y ~/datos
 
 
 def bucket(ensayo: bool = False) -> str:
@@ -135,7 +147,9 @@ def _flags_clave_host() -> list[str]:
 
 
 def ssh(comando: str, chequear=True) -> subprocess.CompletedProcess:
-    return gc('compute', 'ssh', G['vm'], f'--zone={G["zona"]}', '--quiet', *_flags_clave_host(),
+    # En Cloud Run cada instancia genera su clave SSH: va a la metadata de la VM con vencimiento.
+    vence = ['--ssh-key-expire-after=8h'] if NUBE else []
+    return gc('compute', 'ssh', VM_SSH, f'--zone={G["zona"]}', '--quiet', *vence, *_flags_clave_host(),
               f'--command={comando}', chequear=chequear)
 
 
@@ -323,6 +337,31 @@ def url_reporte(ensayo: bool) -> str:
     return f'https://storage.cloud.google.com/{G["bucket_reporte"]}/{prefijo}reporte.html'
 
 
+# ----------------------------------------------------------------------------- subida directa (app en la nube)
+# Cloud Run no acepta pedidos de más de 32 MB y un mes pesa ~90 MB: el navegador sube el archivo directo a
+# SUBIDAS con una URL firmada (la firma la hace la cuenta de la app con la API de IAM, sin claves), y la app
+# lo trae y lo sube a input/ con subir_archivo, igual que siempre.
+
+def firmar_subida(nombre: str) -> dict:
+    """URL firmada (PUT, 30 min) para subir un archivo a SUBIDAS/app_subidas/<al azar>/<nombre>."""
+    objeto = f'{SUBIDAS}/app_subidas/{uuid.uuid4().hex}/{Path(nombre).name}'
+    # --region explícita: si no, sign-url la busca con storage.buckets.get, un permiso que la app no necesita
+    r = gc('storage', 'sign-url', objeto, '--http-verb=PUT', '--duration=30m', '--headers=content-type=text/csv',
+           f'--region={G["region"]}', f'--impersonate-service-account={SA_APP}', '--format=value(signed_url)',
+           capturar=True, mostrar=False)
+    return {'url': r.stdout.strip().splitlines()[-1], 'objeto': objeto, 'nombre': Path(nombre).name}
+
+
+def traer_subida(objeto: str, destino: Path) -> Path:
+    """Baja el archivo subido por el navegador y lo borra de SUBIDAS. Nunca lee de otro bucket."""
+    if not objeto.startswith(f'{SUBIDAS}/app_subidas/'):
+        raise SystemExit(f'PROTECCIÓN: {objeto} no es una subida de la app')
+    Path(destino).parent.mkdir(parents=True, exist_ok=True)
+    gc('storage', 'cp', objeto, str(destino))
+    gc('storage', 'rm', objeto, chequear=False)
+    return Path(destino)
+
+
 # ----------------------------------------------------------------------------- línea de comandos
 
 def estado(a):
@@ -376,11 +415,146 @@ def actualizar_codigo(_=None):
 
 
 def abrir_ssh(_):
-    os.execv(_gcloud(), [_gcloud(), 'compute', 'ssh', G['vm'], f'--zone={G["zona"]}', f'--project={G["proyecto"]}'])
+    os.execv(_gcloud(), [_gcloud(), 'compute', 'ssh', VM_SSH, f'--zone={G["zona"]}', f'--project={G["proyecto"]}'])
 
 
 def link_reporte(a):
     salida(url_reporte(getattr(a, 'ensayo', False)))
+
+
+# ----------------------------------------------------------------------------- app en Cloud Run
+
+APIS_APP = ('run.googleapis.com', 'artifactregistry.googleapis.com', 'cloudbuild.googleapis.com',
+            'iamcredentials.googleapis.com')
+
+
+def permisos_app() -> list[tuple[str, str, str]]:
+    """(tipo de recurso, recurso, rol) de la cuenta de la app: lo mismo que hace la app local, acotado a
+    cada recurso. deploy-app los da y baja-app los saca, de esta misma lista."""
+    p = [('bucket', b, r) for b in (BUCKET, REPORTE) for r in ('roles/storage.objectAdmin',
+                                                               'roles/storage.legacyBucketReader')]
+    return p + [('bucket', SUBIDAS, 'roles/storage.objectAdmin'),
+                ('vm', G['vm'], 'roles/compute.instanceAdmin.v1'),         # prender, apagar, clave SSH temporal
+                ('cuenta', SA, 'roles/iam.serviceAccountUser'),              # SSH a una VM que corre con esa cuenta
+                ('cuenta', SA_APP, 'roles/iam.serviceAccountTokenCreator'),  # firmar URLs sin clave
+                ('proyecto', G['proyecto'], 'roles/compute.viewer')]         # gcloud compute ssh lee el proyecto
+
+
+def _binding(accion: str, tipo: str, recurso: str, rol: str, chequear=True):
+    m = f'--member=serviceAccount:{SA_APP}'
+    comando = {'bucket': ('storage', 'buckets', f'{accion}-iam-policy-binding', recurso),
+               'vm': ('compute', 'instances', f'{accion}-iam-policy-binding', recurso, f'--zone={G["zona"]}'),
+               'cuenta': ('iam', 'service-accounts', f'{accion}-iam-policy-binding', recurso),
+               'proyecto': ('projects', f'{accion}-iam-policy-binding', recurso, '--condition=None')}[tipo]
+    return gc(*comando, m, f'--role={rol}', '--format=none', chequear=chequear)
+
+
+ROL_BUILD = 'roles/run.builder'      # la cuenta que usa Cloud Build para compilar la imagen desde el código
+
+
+def _cuenta_build() -> str:
+    """`gcloud run deploy --source` compila con la cuenta de Compute por defecto del proyecto."""
+    r = gc('projects', 'describe', G['proyecto'], '--format=value(projectNumber)', capturar=True, mostrar=False)
+    return f'{r.stdout.strip()}-compute@developer.gserviceaccount.com'
+
+
+def _binding_build(accion: str, chequear=True):
+    return gc('projects', f'{accion}-iam-policy-binding', G['proyecto'], '--condition=None',
+              f'--member=serviceAccount:{_cuenta_build()}', f'--role={ROL_BUILD}', '--format=none', chequear=chequear)
+
+
+def _servicio_app() -> dict | None:
+    r = gc('run', 'services', 'describe', G['app_servicio'], f'--region={G["region"]}', '--format=json',
+           chequear=False, capturar=True, mostrar=False)
+    return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+
+
+def _clave_actual(servicio: dict | None) -> str | None:
+    for c in (servicio or {}).get('spec', {}).get('template', {}).get('spec', {}).get('containers', []):
+        for v in c.get('env', []):
+            if v.get('name') == 'CHURN_CLAVE':
+                return v.get('value')
+    return None
+
+
+def _urls_app(servicio: dict) -> list[str]:
+    urls = [servicio.get('status', {}).get('url')]
+    urls += json.loads(servicio.get('metadata', {}).get('annotations', {}).get('run.googleapis.com/urls', '[]'))
+    return sorted({u for u in urls if u})
+
+
+def _archivo_temporal(contenido) -> str:
+    f = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False, encoding='utf-8')
+    json.dump(contenido, f)
+    f.close()
+    return f.name
+
+
+def deploy_app(a):
+    """Despliega (o actualiza) la app en Cloud Run. La clave del link se conserva salvo --nueva-clave."""
+    gc('services', 'enable', *APIS_APP)
+    if not existe('iam', 'service-accounts', 'describe', SA_APP):
+        gc('iam', 'service-accounts', 'create', G['app_cuenta'], '--display-name=App del pipeline de churn')
+    if not existe('storage', 'buckets', 'describe', SUBIDAS):
+        gc('storage', 'buckets', 'create', SUBIDAS, f'--location={G["region"]}', '--uniform-bucket-level-access',
+           '--public-access-prevention')
+    gc('storage', 'buckets', 'update', SUBIDAS, '--lifecycle-file=' + _archivo_temporal(
+        {'rule': [{'action': {'type': 'Delete'}, 'condition': {'age': 1}}]}))
+    for permiso in permisos_app():
+        _binding('add', *permiso)
+    _binding_build('add')
+    clave = None if getattr(a, 'nueva_clave', False) else _clave_actual(_servicio_app())
+    clave = clave or secrets.token_urlsafe(24)
+    gc('run', 'deploy', G['app_servicio'], f'--source={RAIZ}', f'--region={G["region"]}',
+       f'--service-account={SA_APP}', '--allow-unauthenticated', '--min-instances=0', '--max-instances=1',
+       '--cpu=1', '--memory=2Gi', '--timeout=3600', '--no-cpu-throttling', '--concurrency=20',
+       f'--set-env-vars=CHURN_CLAVE={clave}', '--quiet')
+    servicio = _servicio_app() or {}
+    urls = _urls_app(servicio)
+    gc('storage', 'buckets', 'update', SUBIDAS, '--cors-file=' + _archivo_temporal(
+        [{'origin': urls, 'method': ['PUT'], 'responseHeader': ['Content-Type'], 'maxAgeSeconds': 3600}]))
+    salida('\nApp desplegada. Link para compartir (incluye la clave; no lo publiques):')
+    salida(f'  {servicio.get("status", {}).get("url") or urls[0]}/?clave={clave}')
+
+
+def _bucket_de_builds() -> list[str]:
+    """Buckets que crea `gcloud run deploy --source` para el código (solo código: .gcloudignore saca datos/)."""
+    r = gc('storage', 'buckets', 'list', '--format=value(name)', chequear=False, capturar=True, mostrar=False)
+    nombres = r.stdout.split()
+    return [f'gs://{n}' for n in nombres if n in (f'{G["proyecto"]}_cloudbuild',
+                                                   f'run-sources-{G["proyecto"]}-{G["region"]}')]
+
+
+def baja_app(a):
+    """Borra todo lo creado para la app. No toca la VM (salvo las claves SSH de la app), ni los buckets de
+    datos y del reporte (salvo los permisos de la app), ni ningún estado."""
+    if not a.si:
+        raise SystemExit('Esto borra el servicio de Cloud Run, la imagen, el bucket de subidas, la cuenta de la app '
+                         'y sus permisos. Repetir con --si para confirmar.')
+    gc('run', 'services', 'delete', G['app_servicio'], f'--region={G["region"]}', '--quiet', chequear=False)
+    gc('artifacts', 'repositories', 'delete', 'cloud-run-source-deploy', f'--location={G["region"]}', '--quiet',
+       chequear=False)
+    for b in _bucket_de_builds():
+        gc('storage', 'rm', '--recursive', b, chequear=False)
+    for permiso in permisos_app():
+        _binding('remove', *permiso, chequear=False)
+    _binding_build('remove', chequear=False)
+    gc('storage', 'rm', '--recursive', SUBIDAS, chequear=False)
+    # claves SSH temporales que dejó la app en la VM (las de gcloud llevan la cuenta en "userName")
+    r = gc('compute', 'instances', 'describe', G['vm'], f'--zone={G["zona"]}', '--format=json', capturar=True,
+           chequear=False, mostrar=False)
+    items = json.loads(r.stdout or '{}').get('metadata', {}).get('items', []) if r.returncode == 0 else []
+    claves = next((i['value'] for i in items if i.get('key') == 'ssh-keys'), None)
+    if claves is not None:
+        quedan = [x for x in claves.splitlines() if SA_APP not in x]
+        if len(quedan) != len(claves.splitlines()):
+            ruta = tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False, encoding='utf-8')
+            ruta.write('\n'.join(quedan))
+            ruta.close()
+            gc('compute', 'instances', 'add-metadata', G['vm'], f'--zone={G["zona"]}',
+               f'--metadata-from-file=ssh-keys={ruta.name}')
+    gc('iam', 'service-accounts', 'delete', SA_APP, '--quiet', chequear=False)
+    salida('App dada de baja. Las APIs quedan habilitadas (no tienen costo).')
 
 
 def compartir_reporte(a):
@@ -395,7 +569,8 @@ COMANDOS = {'habilitar-apis': habilitar_apis, 'crear-buckets': crear_buckets,
             'subir-input': subir_input, 'correr': correr, 'bajar-salida': bajar_salida,
             'actualizar-codigo': actualizar_codigo, 'ssh': abrir_ssh, 'link-reporte': link_reporte,
             'compartir-reporte': compartir_reporte, 'reiniciar-ensayo': reiniciar_ensayo,
-            'borrar-ensayo': borrar_ensayo, 'publicar-clave-host': publicar_clave_host}
+            'borrar-ensayo': borrar_ensayo, 'publicar-clave-host': publicar_clave_host,
+            'deploy-app': deploy_app, 'baja-app': baja_app}
 CON_ENSAYO = ('subir-input', 'correr', 'bajar-salida', 'link-reporte', 'estado')
 
 if __name__ == '__main__':
@@ -406,8 +581,10 @@ if __name__ == '__main__':
         p = sub.add_parser(nombre)
         if nombre in CON_ENSAYO:
             p.add_argument('--ensayo', action='store_true', help='entorno de ensayo (prefijo ensayo/)')
-        if nombre == 'crear-vm':
-            p.add_argument('--si', action='store_true', help='confirma la creación')
+        if nombre in ('crear-vm', 'baja-app'):
+            p.add_argument('--si', action='store_true', help='confirma')
+        if nombre == 'deploy-app':
+            p.add_argument('--nueva-clave', action='store_true', help='genera otra clave para el link')
         if nombre == 'subir-input':
             p.add_argument('archivo')
         if nombre == 'bajar-salida':

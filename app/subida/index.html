@@ -1,0 +1,89 @@
+<!doctype html>
+<!-- Subida directa al bucket con URL firmada (solo en la app de Cloud Run: el límite de 32 MB no aplica).
+     Protocolo de componentes de Streamlit sin librerías: componentReady / render / setComponentValue.
+     1. Se elige el archivo y se le pide a la app una URL firmada para ese nombre ({estado: 'pedir'}).
+     2. La app responde con la URL (args.url); el navegador sube el archivo con PUT, mostrando el avance.
+     3. Al terminar avisa {estado: 'subido'} y la app habilita Procesar. -->
+<html lang="es"><head><meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; font-family: "Inter","Segoe UI",system-ui,sans-serif; color:#e7ecf5; background:transparent; }
+  .zona { border:1.5px dashed var(--acento,#2a78d6); border-radius:14px; background:#131d33; padding:18px 20px;
+          display:flex; align-items:center; gap:16px; cursor:pointer; }
+  .zona.arrastrando { background:#1a2745; }
+  .boton { padding:8px 14px; border-radius:10px; border:1px solid #24324f; background:#0a0f1c; color:#e7ecf5;
+           font-weight:600; white-space:nowrap; }
+  .texto { color:#8d9ab0; font-size:.9rem; }
+  .texto b { color:#e7ecf5; }
+  .barra { height:8px; border-radius:5px; background:#0a0f1c; border:1px solid #24324f; margin-top:10px; overflow:hidden; }
+  .lleno { height:100%; width:0; background:var(--acento,#2a78d6); transition: width .2s; }
+  .ok { color:#2fd36b; } .err { color:#ff7b72; }
+  input { display:none; }
+</style></head>
+<body>
+  <div class="zona" id="zona"><span class="boton">Elegir archivo</span>
+    <span class="texto" id="texto">Arrastrá el <b>&lt;yyyymm&gt;.csv</b> del mes. Sube directo al bucket (sin límite de 32 MB).</span>
+    <input type="file" id="archivo" accept=".csv"></div>
+  <div class="barra"><div class="lleno" id="lleno"></div></div>
+<script>
+  const enviar = (type, extra) => window.parent.postMessage(Object.assign({isStreamlitMessage: true, type}, extra), '*');
+  const valor = v => enviar('streamlit:setComponentValue', {value: v, dataType: 'json'});
+  const alto = () => enviar('streamlit:setFrameHeight', {height: document.body.scrollHeight + 4});
+  const $ = id => document.getElementById(id);
+  let archivo = null, nonce = null, subiendo = false, usada = null;
+
+  function texto(html, clase) { $('texto').innerHTML = html; $('texto').className = 'texto ' + (clase || ''); alto(); }
+  function escapar(s) { return s.replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c])); }
+  function mb(n) { return (n / 1048576).toFixed(1).replace('.', ',') + ' MB'; }
+
+  function elegir(f) {
+    if (!f || subiendo) return;
+    archivo = f; nonce = Date.now().toString(36) + Math.random().toString(36).slice(2);
+    $('lleno').style.width = '0';
+    texto(`Preparando <b>${escapar(f.name)}</b> (${mb(f.size)})...`);
+    valor({estado: 'pedir', nombre: f.name, tamano: f.size, nonce});
+  }
+
+  function subir(url) {
+    subiendo = true;
+    const x = new XMLHttpRequest();
+    x.open('PUT', url);
+    x.setRequestHeader('Content-Type', 'text/csv');
+    x.upload.onprogress = e => { if (e.lengthComputable) {
+      $('lleno').style.width = (100 * e.loaded / e.total).toFixed(1) + '%';
+      texto(`Subiendo <b>${escapar(archivo.name)}</b>: ${mb(e.loaded)} de ${mb(e.total)}`); } };
+    x.onload = () => {
+      subiendo = false;
+      if (x.status >= 200 && x.status < 300) {
+        $('lleno').style.width = '100%';
+        texto(`<b>${escapar(archivo.name)}</b> subido (${mb(archivo.size)}). Ya se puede procesar.`, 'ok');
+        valor({estado: 'subido', nonce, nombre: archivo.name});
+      } else { fallo('el bucket respondió ' + x.status); }
+    };
+    x.onerror = () => { subiendo = false; fallo('error de red'); };
+    x.send(archivo);
+  }
+
+  function fallo(motivo) { texto('No se pudo subir: ' + escapar(motivo) + '. Probá de nuevo.', 'err');
+                           valor({estado: 'error', nonce, detalle: motivo}); }
+
+  window.addEventListener('message', ev => {
+    const d = ev.data || {};
+    if (d.type !== 'streamlit:render') return;
+    const a = d.args || {};
+    if (a.acento) document.documentElement.style.setProperty('--acento', a.acento);
+    if (a.url && a.nonce === nonce && a.url !== usada && !subiendo) { usada = a.url; subir(a.url); }
+    if (a.error && a.nonce === nonce) fallo(a.error);
+    alto();
+  });
+  const zona = $('zona');
+  zona.addEventListener('click', () => $('archivo').click());
+  $('archivo').addEventListener('change', e => elegir(e.target.files[0]));
+  zona.addEventListener('dragover', e => { e.preventDefault(); zona.classList.add('arrastrando'); });
+  zona.addEventListener('dragleave', () => zona.classList.remove('arrastrando'));
+  zona.addEventListener('drop', e => { e.preventDefault(); zona.classList.remove('arrastrando');
+                                       elegir(e.dataTransfer.files[0]); });
+  enviar('streamlit:componentReady', {apiVersion: 1});
+  alto();
+</script>
+</body></html>

@@ -4,9 +4,11 @@ Toda la operación sobre la VM y los buckets la hace infra/gcp.py: acá solo se 
 avisa el avance y se interpreta el resultado. El sha y el nombre del archivo se validan con el mismo
 código del pipeline (src/churn).
 """
+import hmac
 import importlib.util
 import re
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -92,6 +94,22 @@ def interpretar(nombre: str, sha: str, antes: dict | None, despues: dict | None,
     r.motivo = next((x for x in reversed(lineas) if x.strip() and not x.startswith('$')), '') or \
         gcp.CODIGOS.get(codigo, f'código {codigo}')
     return r
+
+
+# En Cloud Run la app es compartida (una sola instancia): un mes a la vez, aunque haya varias personas.
+CANDADO = threading.Lock()
+
+
+def clave_valida(dada: str | None, esperada: str | None) -> bool:
+    """Acceso por link: la clave del link tiene que coincidir con la del servicio (comparación en tiempo
+    constante). Sin clave configurada no entra nadie."""
+    return bool(esperada) and bool(dada) and hmac.compare_digest(str(dada), str(esperada))
+
+
+def traer_subida(objeto: str, nombre: str) -> Path:
+    """App en la nube: baja a CARPETA_SUBIDAS el archivo que el navegador subió directo al bucket, con su
+    nombre original. Desde ahí sigue igual que la versión local (procesar)."""
+    return gcp.traer_subida(objeto, CARPETA_SUBIDAS / Path(nombre).name)
 
 
 def guardar_subida(nombre: str, contenido: bytes) -> Path:

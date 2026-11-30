@@ -38,12 +38,16 @@ def es_produccion(url: str) -> bool:
 class GcloudFalso:
     """Reemplaza gcp.gc y gcp.ssh. `registros`: lo que devuelve cada lectura sucesiva de registro.json."""
 
-    def __init__(self, estado_vm='TERMINATED', registros=None, resumen=None, textos=None):
+    def __init__(self, estado_vm='TERMINATED', registros=None, resumen=None, textos=None, servicio=None,
+                 instancia=None, existe=True):
         self.gc_cmds, self.ssh_cmds = [], []
         self.estado = estado_vm
         self.registros = list(registros or [{'ultimo_mes': 202006, 'procesados': {}, 'rechazos': {}}])
         self.resumen = resumen
         self.textos = textos or {}          # final de la ruta -> contenido (p. ej. 'reporte/series.csv')
+        self.servicio = servicio            # JSON de `gcloud run services describe`
+        self.instancia = instancia          # JSON de `gcloud compute instances describe --format=json`
+        self.existe = existe                # lo que devuelven los describe de cuentas y buckets
 
     def gc(self, *args, **_):
         args = list(args)
@@ -53,8 +57,20 @@ class GcloudFalso:
             self.estado = 'RUNNING'
         elif args[:3] == ['compute', 'instances', 'stop']:
             self.estado = 'TERMINATED'
+        elif args[:3] == ['compute', 'instances', 'describe'] and '--format=json' in args:
+            salida = json.dumps(self.instancia or {})
         elif args[:3] == ['compute', 'instances', 'describe']:
             salida = self.estado
+        elif args[:3] == ['run', 'services', 'describe']:
+            if self.servicio is None:
+                return SimpleNamespace(returncode=1, stdout='', stderr='no existe')
+            salida = json.dumps(self.servicio)
+        elif args[1:3] in (['service-accounts', 'describe'], ['buckets', 'describe']) and not self.existe:
+            return SimpleNamespace(returncode=1, stdout='', stderr='no existe')
+        elif args[:2] == ['projects', 'describe']:
+            salida = '123456789\n'
+        elif args[:2] == ['storage', 'sign-url']:
+            salida = 'https://storage.googleapis.com/firmada?X-Goog-Signature=abc\n'
         elif args[:2] == ['storage', 'cat'] and args[2].endswith('registro.json'):
             salida = json.dumps(self.registros[0] if len(self.registros) == 1 else self.registros.pop(0))
         elif args[:2] == ['storage', 'cat'] and any(args[2].endswith(k) for k in self.textos):

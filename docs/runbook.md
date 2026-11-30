@@ -2,9 +2,18 @@
 
 ## Con la app (recomendado)
 
-Doble clic en **`app.bat`**, en la raíz del repo. La primera vez hay que instalar las dependencias:
-`python -m pip install -r requirements-app.txt`. La app se abre en `http://localhost:8501` y corre
-solo en esta PC.
+Hay dos formas de abrirla. Las dos son la misma app y se operan igual:
+
+- **Desde el navegador, sin instalar nada:** el **link con clave** que se comparte en el grupo
+  (`https://…run.app/?clave=…`). Si alguien lo pierde: `python infra/gcp.py deploy-app` lo vuelve a
+  mostrar.
+  - El archivo se arrastra igual que en la versión local: sube directo al bucket, con su barra de
+    avance.
+  - Si otra persona está procesando un mes, el botón Procesar queda deshabilitado hasta que termine.
+  - No cerrar la pestaña mientras procesa.
+- **En esta PC:** doble clic en **`app.bat`**, en la raíz del repo.
+  - La primera vez hay que instalar las dependencias: `python -m pip install -r requirements-app.txt`.
+  - Se abre en `http://localhost:8501` y corre solo en esta PC.
 
 **Antes de la clase:**
 1. Cambiar el modo a **PRODUCCIÓN**: elegirlo, escribir `PRODUCCION` y confirmar. El cartel de
@@ -80,6 +89,14 @@ python infra/gcp.py apagar
 python infra/gcp.py estado              # tiene que decir TERMINATED
 ```
 Por las dudas, la VM se apaga sola a las 6 horas de encendida.
+
+## Después de la cursada: dar de baja la app de Cloud Run
+```
+python infra/gcp.py baja-app --si
+```
+Borra el servicio, la imagen, el bucket de subidas, la cuenta `churn-app` con sus permisos y las
+claves SSH que la app dejó en la VM. No toca la VM, los datos ni los estados. Si el link se filtra
+antes: `python infra/gcp.py deploy-app --nueva-clave` cambia la clave y el link viejo deja de andar.
 
 ## Si algo falla
 - **No responde el SSH:** esperar un minuto después de encender; probar `python infra/gcp.py ssh`.

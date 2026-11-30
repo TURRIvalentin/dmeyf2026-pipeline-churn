@@ -1,0 +1,45 @@
+# Lo que NO se sube a Cloud Build al hacer `python infra/gcp.py deploy-app` (gcloud run deploy --source).
+# Los datos del banco nunca salen de la PC por acá: viven solo en los buckets.
+.gcloudignore
+.git/
+.gitignore
+.gitattributes
+datos/
+input/
+output/
+reporte/
+salidas/
+salidas_ensayo/
+*.csv
+*.csv.gz
+*.parquet
+*.npz
+*.db
+*.sqlite3
+*.log
+*.jsonl
+*.png
+# credenciales y claves
+.env
+.env.*
+*token*
+*secret*
+*credential*
+*credenciales*
+*clave*
+!infra/publicar_clave_host.sh
+*-key.json
+*key*.json
+*.pem
+*.key
+# lo que la imagen no necesita
+tests/
+docs/
+entrenamiento/
+simulacion/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.vscode/
+app.bat

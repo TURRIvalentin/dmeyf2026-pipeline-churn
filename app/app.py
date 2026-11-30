@@ -3,6 +3,7 @@
 Abrir con app.bat (doble clic). Toda la operación es la de infra/gcp.py, a través de app/operacion.py;
 la presentación (CSS y piezas de HTML) está en app/estilo.py.
 """
+import os
 import queue
 import sys
 import threading
@@ -12,10 +13,11 @@ from types import SimpleNamespace
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))      # app/operacion.py, se lance como se lance
-from operacion import (ETAPAS, gcp, guardar_subida, kpis, leer_estado, linea_de_tiempo,  # noqa: E402,I001
-                       meses_del_registro, procesar)   # primero: deja src/ en el path para churn
+from operacion import (CANDADO, ETAPAS, clave_valida, gcp, guardar_subida, kpis,  # noqa: E402,I001
+                       leer_estado, linea_de_tiempo, meses_del_registro, procesar, traer_subida)  # deja src/ en el path
 import estilo  # noqa: E402
 
 from churn import paleta  # noqa: E402
@@ -28,8 +30,22 @@ ss.setdefault('log', [])
 ss.setdefault('resultado', None)
 ss.setdefault('etapas', None)
 ss.setdefault('segundos', None)
+ss.setdefault('firma', None)          # nube: URL firmada pedida por el componente de subida
+ss.setdefault('subida', None)         # nube: archivo ya subido al bucket de subidas
+ss.setdefault('subida_n', 0)
 OFICIAL = CFG['produccion']['oficial']
 ESTRATEGIAS = CFG['produccion']['estrategias']
+NUBE = gcp.NUBE
+
+# ---------------------------------------------------------------- acceso (solo en Cloud Run)
+if NUBE and not clave_valida(st.query_params.get('clave'), os.environ.get('CHURN_CLAVE')):
+    st.markdown(estilo.css(True), unsafe_allow_html=True)
+    st.markdown('<div class="cp-head" data-acceso="denegado"><div class="cp-marca"><div class="cp-logo">CP</div><div>'
+                '<div class="cp-titulo">Churn Pipeline · Banco</div><div class="cp-sub">Acceso restringido: abrí el '
+                'link completo que te compartieron (incluye la clave).</div></div></div></div>', unsafe_allow_html=True)
+    st.stop()                         # sin la clave no se consulta ni se muestra nada del proyecto
+
+_subida_directa = components.declare_component('subida_directa', path=str(Path(__file__).resolve().parent / 'subida'))
 
 
 def loguear(linea: str) -> None:
@@ -136,7 +152,7 @@ with c_vm:
             con_log(gcp.encender)
         refrescar()
         st.rerun()
-    if b2.button('Apagar', disabled=vm == 'TERMINATED', width='stretch'):
+    if b2.button('Apagar', disabled=vm == 'TERMINATED' or CANDADO.locked(), width='stretch'):
         with st.spinner('Apagando la VM...'):
             con_log(gcp.apagar)
         refrescar()
@@ -159,9 +175,30 @@ with izq:
         st.warning('No hay registro en este entorno.' + (' Usá "Reiniciar ensayo" (a la derecha).' if ensayo else ''))
     else:
         st.caption(f'Último mes procesado: {reg.get("ultimo_mes")} · el pipeline espera el mes siguiente.')
-    archivo = st.file_uploader('Arrastrá el .csv del mes (nombre <yyyymm>.csv)', type=['csv'])
+    archivo = None
+    if NUBE:
+        # Cloud Run limita los pedidos a 32 MB: el navegador sube directo al bucket con una URL firmada
+        firma = ss.firma or {}
+        valor = _subida_directa(url=firma.get('url'), nonce=firma.get('nonce'), error=firma.get('error'),
+                                acento=estilo.acento(ensayo), key=f'subida_{ss.subida_n}', default=None)
+        if valor and valor.get('estado') == 'pedir' and firma.get('nonce') != valor.get('nonce'):
+            ss.subida = None
+            try:
+                ss.firma = {**gcp.firmar_subida(valor['nombre']), 'nonce': valor['nonce']}
+            except SystemExit as e:
+                ss.firma = {'nonce': valor['nonce'], 'error': str(e)}
+            st.rerun()
+        if valor and valor.get('estado') == 'subido' and firma.get('nonce') == valor.get('nonce') and not ss.subida:
+            ss.subida = {'objeto': firma['objeto'], 'nombre': firma['nombre']}
+        listo = ss.subida is not None
+    else:
+        archivo = st.file_uploader('Arrastrá el .csv del mes (nombre <yyyymm>.csv)', type=['csv'])
+        listo = archivo is not None
+    ocupado = CANDADO.locked()
+    if ocupado:
+        st.info('Hay un mes procesándose desde otra pestaña o por otra persona: esperá a que termine.')
     etiqueta = 'Procesar en ENSAYO' if ensayo else 'Procesar en PRODUCCIÓN'
-    boton = st.button(etiqueta, type='primary', disabled=archivo is None, width='stretch')
+    boton = st.button(etiqueta, type='primary', disabled=not listo or ocupado, width='stretch')
     caja_pasos, caja_reloj = st.empty(), st.empty()
     res = ss.resultado
     terminado = res is not None
@@ -173,14 +210,24 @@ with izq:
     if boton:
         eventos: queue.Queue = queue.Queue()
         resultado: dict = {}
-        ruta = guardar_subida(archivo.name, archivo.getvalue())
+        if NUBE:
+            subida = ss.subida
+            ss.subida, ss.firma, ss.subida_n = None, None, ss.subida_n + 1    # la subida se usa una sola vez
+        else:
+            ruta = guardar_subida(archivo.name, archivo.getvalue())
 
         def trabajo():
+            if not CANDADO.acquire(blocking=False):
+                resultado['error'] = 'Ya hay un mes procesándose: esperá a que termine.'
+                return
             try:
-                resultado['r'] = procesar(ruta, ensayo, lambda t, v: eventos.put((t, v)),
+                r = traer_subida(subida['objeto'], subida['nombre']) if NUBE else ruta
+                resultado['r'] = procesar(r, ensayo, lambda t, v: eventos.put((t, v)),
                                           confirmado_produccion=not ensayo)
             except BaseException as e:  # noqa: BLE001 (se muestra en pantalla)
                 resultado['error'] = f'{type(e).__name__}: {e}'
+            finally:
+                CANDADO.release()
 
         hilo = threading.Thread(target=trabajo, daemon=True)
         hilo.start()
@@ -265,7 +312,7 @@ with der:
     if ensayo:
         with st.expander('Reiniciar ensayo (deja el ensayo igual al estado de producción actual)'):
             seguro = st.checkbox('Sí, borrar el ensayo actual y copiar el estado de producción')
-            if st.button('Reiniciar ensayo', disabled=not seguro, width='stretch'):
+            if st.button('Reiniciar ensayo', disabled=not seguro or CANDADO.locked(), width='stretch'):
                 with st.spinner('Copiando el estado de producción a ensayo/ (solo se lee producción)...'):
                     con_log(gcp.reiniciar_ensayo)
                 limpiar_proceso()
