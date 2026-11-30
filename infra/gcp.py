@@ -390,13 +390,30 @@ def bajar_salida(a):
     salida(f'salida en {bajar_archivo_salida(int(a.mes), a.ensayo)}')
 
 
-def reiniciar_ensayo(_=None):
-    """Deja ensayo/ como una copia exacta del estado de producción actual. Producción solo se LEE."""
+def meses_solo_en_ensayo(reg_ensayo: dict | None, reg_produccion: dict | None) -> list[tuple[str, str]]:
+    """(mes, estado) procesados en el ensayo después del último mes de producción: lo que se pierde al
+    reiniciar (un simulacro en curso)."""
+    tope = str((reg_produccion or {}).get('ultimo_mes', ''))
+    return [(m, v.get('estado', '')) for m, v in sorted((reg_ensayo or {}).get('procesados', {}).items())
+            if m > tope]
+
+
+def reiniciar_ensayo(_=None, origen: str = 'línea de comandos'):
+    """Deja ensayo/ como una copia exacta del estado de producción actual. Producción solo se LEE.
+    Deja constancia en ensayo/REINICIO.json: cuándo, quién, desde dónde y qué había antes."""
+    antes = registro(True)
     for b in (BUCKET, REPORTE):
         gc('storage', 'rm', solo_ensayo(f'{b}/{ENSAYO}/**'), chequear=False)   # si no había nada, avisa y sigue
     for carpeta in COPIA_ENSAYO:
         gc('storage', 'rsync', f'{BUCKET}/{carpeta}', solo_ensayo(f'{bucket(True)}/{carpeta}'), '--recursive')
-    salida('Ensayo reiniciado con el estado de producción. La carpeta de la VM se limpia sola en cada corrida.')
+    cuenta = gc('config', 'get-value', 'account', chequear=False, capturar=True, mostrar=False).stdout.strip()
+    constancia = {'ts': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'cuenta': cuenta, 'origen': origen,
+                  'antes': {'ultimo_mes': (antes or {}).get('ultimo_mes'),
+                            'procesados': sorted((antes or {}).get('procesados', {})),
+                            'rechazos': sorted((antes or {}).get('rechazos', {}))}}
+    gc('storage', 'cp', _archivo_temporal(constancia), solo_ensayo(f'{bucket(True)}/REINICIO.json'))
+    salida(f'Ensayo reiniciado con el estado de producción (antes: último mes {constancia["antes"]["ultimo_mes"]}). '
+           'La carpeta de la VM se limpia sola en cada corrida.')
     estado(argparse.Namespace(ensayo=True))
 
 

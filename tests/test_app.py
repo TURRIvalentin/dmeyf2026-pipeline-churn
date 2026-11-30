@@ -234,6 +234,33 @@ def test_pantalla_produccion_pide_confirmacion(pantalla):
     assert any(b.label == 'Procesar en PRODUCCIÓN' for b in at.button)
 
 
+def test_reiniciar_ensayo_pide_confirmacion_de_un_solo_uso(monkeypatch):
+    """Regresión del 29/11: la confirmación quedaba armada después de un reinicio y un solo clic en el
+    botón borraba un simulacro en curso (202007 procesado en el ensayo)."""
+    ensayo = {'ultimo_mes': 202007, 'rechazos': {}, 'procesados': {
+        '202006': {'estado': 'roto', 'sha256': 'x'}, '202007': {'estado': 'ok', 'sha256': 'y'}}}
+    at = _pantalla(monkeypatch, estado_vm='TERMINATED', registros=[ensayo], registro_produccion=ANTES)
+    f = sys.modules['gcp'].gc.__self__                               # el GcloudFalso instalado
+    boton = lambda: next(b for b in at.button if b.label == 'Reiniciar ensayo')  # noqa: E731
+    assert any('202007 (ok)' in w.value for w in at.warning)          # avisa qué se pierde
+    assert boton().disabled
+    entrada = next(t for t in at.text_input if 'REINICIAR' in t.label)
+    entrada.input('reiniciar').run()
+    assert boton().disabled                                           # tiene que ser exacto
+    next(t for t in at.text_input if 'REINICIAR' in t.label).input('REINICIAR').run()
+    assert not boton().disabled
+    boton().click().run()
+    assert not at.exception
+    assert any(c[:2] == ['storage', 'rm'] for c in f.gc_cmds)         # reinició una vez
+    assert next(t for t in at.text_input if 'REINICIAR' in t.label).value == ''
+    assert boton().disabled                                           # y la confirmación no quedó armada
+    n = len(f.gc_cmds)
+    boton().click().run()                                             # un clic suelto no hace nada
+    assert not any(c[:2] == ['storage', 'rm'] for c in f.gc_cmds[n:])
+    cp = [c for c in f.gc_cmds if c[:2] == ['storage', 'cp'] and c[-1].endswith('ensayo/REINICIO.json')]
+    assert cp and json.loads(open(cp[0][2], encoding='utf-8').read())['origen'] == 'app local'
+
+
 def test_pantalla_con_historia(monkeypatch):
     at = _pantalla(monkeypatch, estado_vm='RUNNING', registros=[CON_HISTORIA],
                    textos={'meses/*/resumen.json': RESUMENES, 'meses/*/medicion.json': MEDICIONES})

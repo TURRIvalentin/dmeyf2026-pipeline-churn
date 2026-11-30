@@ -39,7 +39,7 @@ class GcloudFalso:
     """Reemplaza gcp.gc y gcp.ssh. `registros`: lo que devuelve cada lectura sucesiva de registro.json."""
 
     def __init__(self, estado_vm='TERMINATED', registros=None, resumen=None, textos=None, servicio=None,
-                 instancia=None, existe=True):
+                 instancia=None, existe=True, registro_produccion=None):
         self.gc_cmds, self.ssh_cmds = [], []
         self.estado = estado_vm
         self.registros = list(registros or [{'ultimo_mes': 202006, 'procesados': {}, 'rechazos': {}}])
@@ -48,6 +48,7 @@ class GcloudFalso:
         self.servicio = servicio            # JSON de `gcloud run services describe`
         self.instancia = instancia          # JSON de `gcloud compute instances describe --format=json`
         self.existe = existe                # lo que devuelven los describe de cuentas y buckets
+        self.registro_produccion = registro_produccion   # si se da, el de producción difiere del de ensayo
 
     def gc(self, *args, **_):
         args = list(args)
@@ -71,6 +72,9 @@ class GcloudFalso:
             salida = '123456789\n'
         elif args[:2] == ['storage', 'sign-url']:
             salida = 'https://storage.googleapis.com/firmada?X-Goog-Signature=abc\n'
+        elif (args[:2] == ['storage', 'cat'] and args[2].endswith('registro.json') and self.registro_produccion
+              and '/ensayo/' not in args[2]):
+            salida = json.dumps(self.registro_produccion)
         elif args[:2] == ['storage', 'cat'] and args[2].endswith('registro.json'):
             salida = json.dumps(self.registros[0] if len(self.registros) == 1 else self.registros.pop(0))
         elif args[:2] == ['storage', 'cat'] and any(args[2].endswith(k) for k in self.textos):

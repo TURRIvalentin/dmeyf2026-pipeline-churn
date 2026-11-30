@@ -5,6 +5,7 @@ Se reemplaza gcloud por una función que anota cada comando: no se conecta a nad
 import argparse
 import base64
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -36,6 +37,20 @@ def test_reiniciar_y_borrar_ensayo_no_tocan_produccion(comandos, monkeypatch):
     assert sorted(c[2] for c in copias) == sorted(f'{gcp.BUCKET}/{x}' for x in gcp.COPIA_ENSAYO)
     assert all(c[3] == f'{gcp.BUCKET}/ensayo/{c[2].rsplit("/", 1)[1]}' for c in copias)
     assert comandos['ssh'] == ['rm -rf $HOME/datos_ensayo']
+    # constancia del reinicio, dentro de ensayo/, con lo que había antes
+    (cp,) = [c for c in comandos['gc'] if c[:2] == ['storage', 'cp']]
+    assert cp[-1] == f'{gcp.BUCKET}/ensayo/REINICIO.json'
+    constancia = json.loads(Path(cp[2]).read_text(encoding='utf-8'))
+    assert constancia['origen'] == 'línea de comandos' and constancia['antes']['ultimo_mes'] == 202006
+    assert constancia['antes']['procesados'] == ['202006'] and constancia['ts'].endswith('Z')
+
+
+def test_meses_que_se_pierden_al_reiniciar():
+    prod = {'ultimo_mes': 202006, 'procesados': {'202006': {'estado': 'roto'}}}
+    ens = {'ultimo_mes': 202008, 'procesados': {'202006': {'estado': 'roto'}, '202007': {'estado': 'ok'},
+                                                 '202008': {'estado': 'alerta'}}}
+    assert gcp.meses_solo_en_ensayo(ens, prod) == [('202007', 'ok'), ('202008', 'alerta')]
+    assert gcp.meses_solo_en_ensayo(prod, prod) == [] and gcp.meses_solo_en_ensayo(None, prod) == []
 
 
 def test_comandos_con_ensayo_usan_el_prefijo(comandos, tmp_path, monkeypatch, capsys):

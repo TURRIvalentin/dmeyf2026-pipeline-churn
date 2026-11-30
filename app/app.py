@@ -74,13 +74,23 @@ def estado_entorno(ensayo: bool) -> dict:
     return leer_estado(ensayo)                 # las acciones de la pantalla lo refrescan (refrescar())
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def registro_produccion() -> dict | None:
+    return gcp.registro(False)                 # solo lectura: para avisar qué se pierde al reiniciar el ensayo
+
+
 def refrescar():
     estado_vm.clear()
     estado_entorno.clear()
+    registro_produccion.clear()
+
+
+CLAVE_REINICIO = 'confirmar_reinicio'
 
 
 def limpiar_proceso():
     ss.resultado, ss.etapas, ss.segundos = None, None, None
+    ss.pop(CLAVE_REINICIO, None)               # la confirmación de reinicio no sobrevive a un reinicio ni a un cambio de modo
 
 
 def grafico_ganancia(med: pd.DataFrame):
@@ -141,7 +151,7 @@ with c_modo:
             st.warning('**Producción** usa el estado real: cada archivo se procesa una sola vez y queda registrado.')
             confirmacion = st.text_input('Para pasar a producción, escribí PRODUCCION')
             if st.button('Confirmar: pasar a producción', type='primary',
-                         disabled=confirmacion.strip() != 'PRODUCCION'):
+                         disabled=confirmacion.strip() != 'PRODUCCION') and confirmacion.strip() == 'PRODUCCION':
                 ss.modo = 'produccion'
                 limpiar_proceso()
                 st.rerun()
@@ -152,7 +162,7 @@ with c_vm:
             con_log(gcp.encender)
         refrescar()
         st.rerun()
-    if b2.button('Apagar', disabled=vm == 'TERMINATED' or CANDADO.locked(), width='stretch'):
+    if b2.button('Apagar', disabled=vm == 'TERMINATED' or CANDADO.locked(), width='stretch') and not CANDADO.locked():
         with st.spinner('Apagando la VM...'):
             con_log(gcp.apagar)
         refrescar()
@@ -198,7 +208,7 @@ with izq:
     if ocupado:
         st.info('Hay un mes procesándose desde otra pestaña o por otra persona: esperá a que termine.')
     etiqueta = 'Procesar en ENSAYO' if ensayo else 'Procesar en PRODUCCIÓN'
-    boton = st.button(etiqueta, type='primary', disabled=not listo or ocupado, width='stretch')
+    boton = st.button(etiqueta, type='primary', disabled=not listo or ocupado, width='stretch') and listo and not ocupado
     caja_pasos, caja_reloj = st.empty(), st.empty()
     res = ss.resultado
     terminado = res is not None
@@ -311,10 +321,19 @@ with der:
         st.markdown('<div class="cp-vacio">Todavía no hay tiempos registrados.</div>', unsafe_allow_html=True)
     if ensayo:
         with st.expander('Reiniciar ensayo (deja el ensayo igual al estado de producción actual)'):
-            seguro = st.checkbox('Sí, borrar el ensayo actual y copiar el estado de producción')
-            if st.button('Reiniciar ensayo', disabled=not seguro or CANDADO.locked(), width='stretch'):
+            perdidos = gcp.meses_solo_en_ensayo(reg, registro_produccion())
+            if perdidos:
+                st.warning('Se pierden los meses procesados en el ensayo: '
+                           + ', '.join(f'{m} ({e})' for m, e in perdidos) + '.')
+            else:
+                st.caption('El ensayo está igual que producción: no se pierde ningún mes procesado.')
+            # confirmación de un solo uso: se borra después de cada reinicio y al cambiar de modo
+            confirmacion = st.text_input('Para reiniciar, escribí REINICIAR', key=CLAVE_REINICIO)
+            puede = confirmacion.strip() == 'REINICIAR' and not CANDADO.locked()
+            # se verifica también acá: un botón deshabilitado no tiene que poder dispararse
+            if st.button('Reiniciar ensayo', disabled=not puede, width='stretch') and puede:
                 with st.spinner('Copiando el estado de producción a ensayo/ (solo se lee producción)...'):
-                    con_log(gcp.reiniciar_ensayo)
+                    con_log(gcp.reiniciar_ensayo, None, 'app en Cloud Run' if NUBE else 'app local')
                 limpiar_proceso()
                 refrescar()
                 st.rerun()
