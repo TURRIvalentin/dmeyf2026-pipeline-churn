@@ -124,7 +124,13 @@ Producción usa siempre la última versión completa.
 ```
 python produccion/procesar.py       # local, con la carpeta datos/
 bash produccion/correr.sh           # en la VM: además baja y sube el estado del bucket
+python produccion/procesar.py --resultados   # docs/resultados.md: 2019, producción mes a mes y ganancia real
 ```
+
+**Resultados en el repo.** Los datos y el reporte viven en buckets privados, así que la evidencia de
+que el pipeline corrió (la evaluación de 2019, la secuencia 202001–202006 y la ganancia medida) se
+deja en `docs/resultados.md`. Solo tiene cifras agregadas por mes y estrategia, sin clientes: se
+genera con el estado de producción en la carpeta de datos y se commitea después de cada secuencia.
 
 | Etapa | Qué hace |
 |---|---|

@@ -305,3 +305,22 @@ def test_corte_en_sombra(mundo):
     html = (rutas.reporte / 'reporte.html').read_text(encoding='utf-8')
     assert 'Corte recalibrado (en sombra)' in html and '(de 202001)' in html
     assert pd.read_csv(rutas.output / 'churn_202005.csv').enviar.sum() == round(0.1 * len(datos[202005]))
+
+
+def test_resumen_de_resultados(mundo):
+    """docs/resultados.md: la evidencia de la secuencia, solo con cifras agregadas."""
+    from churn import resultados
+    rutas, cfg, datos = mundo
+    rutas.input.mkdir()
+    for m in meses.rango(202001, 202003):
+        escribir(datos[m], rutas.input / f'{m}.csv')
+        assert correr(rutas, cfg)[0] == 0
+    texto = resultados.markdown(rutas, cfg)
+    produccion_ = texto.split('## Producción mes a mes')[1].split('## Ganancia real')[0]
+    assert all(f'| {m} | ok |' in produccion_ or f'| {m} | alerta |' in produccion_ for m in (202001, 202002, 202003))
+    ganancia = texto.split('## Ganancia real')[1]
+    medida = {f['estrategia']: f['ganancia'] for f in
+              archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'medicion.json')['filas']}
+    assert '| 202001 |' in ganancia and '(usada)' in ganancia and '**Total**' in ganancia
+    assert f'${medida["E2"] / 1e6:,.1f}M'.replace(',', 'X').replace('.', ',').replace('X', '.') in ganancia
+    assert 'Falta `resultados/evaluacion.json`' in texto        # el catálogo de prueba no tiene la evaluación de 2019
