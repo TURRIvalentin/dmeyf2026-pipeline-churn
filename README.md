@@ -5,12 +5,13 @@ Ganancia: +1.072.500 por cada BAJA+2 estimulado, −27.500 por cada estímulo a 
 
 Hay dos pipelines:
 - **Entrenamiento:** offline, solo con 2019.
-- **Producción:** procesa un mes por corrida, en menos de 15 minutos. Corre cuatro estrategias,
-  entrega la lista de la oficial y actualiza un reporte de seguimiento.
+- **Producción:** procesa un mes por corrida, en menos de 15 minutos. Corre cuatro estrategias (y una
+  quinta en los meses rotos), entrega la lista de la oficial y actualiza un reporte de seguimiento.
 
 ## Operarlo: la app (sin terminal)
 
-**Doble clic en `app.bat`** (la primera vez: `python -m pip install -r requirements-app.txt`). Se abre
+**Doble clic en `app.bat`** (la primera vez: `python -m pip install -r requirements-app.txt`). En Mac o
+Linux, lo mismo es `./app.sh` (la primera vez: `python3 -m pip install -r requirements-app.txt`). Se abre
 en el navegador, en `http://localhost:8501`. Corre solo en esta PC: no se publica.
 
 1. Arriba, **en grande, el modo**: arranca en **ENSAYO** (prefijo `ensayo/`, no toca producción).
@@ -123,7 +124,13 @@ Producción usa siempre la última versión completa.
 ```
 python produccion/procesar.py       # local, con la carpeta datos/
 bash produccion/correr.sh           # en la VM: además baja y sube el estado del bucket
+python produccion/procesar.py --resultados   # docs/resultados.md: 2019, producción mes a mes y ganancia real
 ```
+
+**Resultados en el repo.** Los datos y el reporte viven en buckets privados, así que la evidencia de
+que el pipeline corrió (la evaluación de 2019, la secuencia 202001–202006 y la ganancia medida) se
+deja en `docs/resultados.md`. Solo tiene cifras agregadas por mes y estrategia, sin clientes: se
+genera con el estado de producción en la carpeta de datos y se commitea después de cada secuencia.
 
 | Etapa | Qué hace |
 |---|---|
@@ -133,7 +140,7 @@ bash produccion/correr.sh           # en la VM: además baja y sube el estado de
 | Historia y target | Guarda el mes. Calcula el target completo de t-2 y el parcial de t-1, que sirven para medir y para reentrenar |
 | Features | Solo del mes nuevo, con los dos meses anteriores para los lags. Un cliente nuevo queda con los lags en NA |
 | Drift | PSI de cada variable contra el entrenamiento, con semáforo y foco en las 20 más importantes |
-| Estrategias | E1, E2, E3 y E4 ([docs/estrategias.md](docs/estrategias.md)). Si una falla, siguen las demás |
+| Estrategias | E1, E2, E3 y E4, y E5 si el mes está roto ([docs/estrategias.md](docs/estrategias.md)). Si una falla, siguen las demás |
 | Salida | `output/churn_<yyyymm>.csv` (abajo) |
 | Medición | Ganancia real de los meses que ya tienen target completo, por estrategia |
 | Reporte | `reporte/reporte.html` y CSV, regenerados desde cero |
@@ -149,7 +156,7 @@ marca como procesado cuando la salida y el reporte quedaron escritos.
 | `numero_de_cliente`, `probabilidad`, `enviar` | obligatorias. La probabilidad es la de la estrategia usada, corregida por el undersampling |
 | `ranking` | 1 = el cliente con más riesgo |
 | `estrategia` | qué estrategia definió la lista (la oficial, el respaldo o la de emergencia) |
-| `prob_E1` a `prob_E4` | las alternativas |
+| `prob_E1` a `prob_E4` | las alternativas (y `prob_E5`, en un mes roto) |
 | `observacion` | cliente nuevo sin historia, o mes con datos dudosos |
 
 ## Robustez
@@ -161,8 +168,9 @@ marca como procesado cuando la salida y el reporte quedaron escritos.
 | Otro separador, coma decimal, sin encabezado | lo interpreta y avisa (sin encabezado solo si la cantidad de columnas coincide) |
 | Valores no numéricos, infinitos | NA y aviso |
 | Filas repetidas, clientes duplicados, filas de otro mes, ids inválidos | deja una fila por cliente y avisa. Si más del 5% de los ids son inválidos, rechaza el archivo |
-| Variable rota (casi toda en cero, nula o constante cuando normalmente no lo está) | pasa a NA ese mes, también como lag de los meses siguientes. En 2019 hay 45 celdas rotas reales, por ejemplo en 201905 y 201910 |
-| **Mes roto:** más de 30 variables rotas, rotas que suman más del 20% de la importancia del modelo, o una cantidad de clientes que cambia más del 20% | usa la estrategia de respaldo (E4), lo marca en la salida y en el reporte, y no lo usa para reentrenar. Si la cantidad de clientes es anómala, los targets que dependen de ese mes tampoco se usan |
+| Variable rota (casi toda en cero, nula o constante cuando normalmente no lo está) | pasa a NA ese mes, también como lag de los meses siguientes. En 2019 hay 45 celdas rotas reales, por ejemplo en 201905 y 201910. Ojo: si la variable no tuvo NA al entrenar, LightGBM trata el NA como un 0, así que el NA protege los lags y los deltas, pero no el valor del mes |
+| **Mes roto:** más de 30 variables rotas, rotas que suman más del 20% de la importancia del modelo, o una cantidad de clientes que cambia más del 20% | usa la estrategia de respaldo: E5, que reentrena sin las variables rotas, y si no puede, E4. Lo marca en la salida y en el reporte, y no lo usa para reentrenar. Si la cantidad de clientes es anómala, los targets que dependen de ese mes tampoco se usan. En el dato real, 202006 es un mes roto (46 variables) |
+| Lags que vienen de un mes roto (los dos meses siguientes) | puntúa igual y avisa (`lags_de_mes_roto`): para el modelo, esas columnas son las de un cliente sin historia. 202007 hereda las de 202006 |
 | Probabilidad NaN o fuera de [0, 1] | queda en 0 (no se envía) o se recorta, y avisa |
 | Falla una estrategia | sigue con las demás y usa la siguiente según `orden_si_falla` |
 | Falla inesperada del pipeline | sale igual una lista de emergencia con E1 y el error queda en el log y en el reporte |
@@ -177,12 +185,12 @@ marca como procesado cuando la salida y el reporte quedaron escritos.
 ## Reporte de seguimiento
 
 Es un HTML autocontenido, regenerado en cada corrida, con los datos en `series.csv`,
-`medicion.csv` y `alertas.csv`.
+`medicion.csv`, `curvas.csv`, `corte_en_sombra.csv` y `alertas.csv`.
 
 | Sección | Qué muestra |
 |---|---|
 | **Para decidir en dos minutos** | semáforos con criterios explícitos: tiempo, estado del mes, drift de las 20 variables más importantes, distribución de scores contra 201912, AUC real contra el test de 2019 y si la oficial pierde contra alguna alternativa. Termina con una sugerencia (seguir o revisar el catálogo) |
-| **Ganancia real** (llega con dos meses de atraso) | por estrategia y mes: ganancia, porcentaje de la máxima posible, AUC y BAJA+2 capturadas |
+| **Ganancia real** (llega con dos meses de atraso) | por estrategia y mes: ganancia, porcentaje de la máxima posible, AUC y BAJA+2 capturadas. Además, el **corte recalibrado en sombra**: cuánto hubiera ganado la oficial enviando a la proporción que mejor anduvo en el último mes ya medido (dos meses antes o más). No cambia lo enviado: sirve para decidir con datos si conviene recalibrar el corte, que hoy es el de 2019 |
 | **Lo que se sabe el mismo día** | envíos, corte, clientes nuevos, probabilidades, coincidencia entre estrategias, estabilidad de la lista, drift, variables rotas, índice de precios y tiempos |
 | **Alertas** | todas, con lo que hizo el pipeline |
 
@@ -203,4 +211,6 @@ Se publica en un bucket privado. Para darle acceso a alguien:
   chicas entre estrategias pueden ser ruido.
 - **2019 no puede mostrar mucha inflación acumulada.** E3 queda justificada por diseño.
 - **Umbrales de calidad y de mes roto:** salen de 2019 (el peor mes tuvo 14 variables rotas que
-  pesan ~10% del modelo) y no se probaron con meses rotos "de verdad" de 2020.
+  pesan ~10% del modelo). La secuencia 202001–202006 los prueba con un mes roto real: en 202006 hay 46
+  variables rotas (más de 30), entre ellas el saldo y los consumos de tarjeta, y la regla lo marca roto.
+  202002 trae 6 (los descuentos) y queda como alerta.

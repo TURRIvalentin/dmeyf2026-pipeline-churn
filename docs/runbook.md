@@ -11,9 +11,11 @@ Hay dos formas de abrirla. Las dos son la misma app y se operan igual:
     avance.
   - Si otra persona está procesando un mes, el botón Procesar queda deshabilitado hasta que termine.
   - No cerrar la pestaña mientras procesa.
-- **En esta PC:** doble clic en **`app.bat`**, en la raíz del repo.
-  - La primera vez hay que instalar las dependencias: `python -m pip install -r requirements-app.txt`.
+- **En esta PC:** doble clic en **`app.bat`**, en la raíz del repo. En Mac o Linux: `./app.sh`.
+  - La primera vez hay que instalar las dependencias: `python -m pip install -r requirements-app.txt`
+    (en Mac, `python3`).
   - Se abre en `http://localhost:8501` y corre solo en esta PC.
+  - Fuera de Windows, gcloud entra a la VM con OpenSSH en lugar de PuTTY: no hace falta nada más.
 
 **Antes de la clase:**
 1. Cambiar el modo a **PRODUCCIÓN**: elegirlo, escribir `PRODUCCION` y confirmar. El cartel de
@@ -89,6 +91,22 @@ python infra/gcp.py apagar
 python infra/gcp.py estado              # tiene que decir TERMINATED
 ```
 Por las dudas, la VM se apaga sola a las 6 horas de encendida.
+
+## Que lo pueda operar cualquiera del grupo
+
+La consigna pide que el equipo opere el pipeline sin depender de una sola persona. Antes de la clase,
+cada integrante tiene que haber hecho al menos esto:
+
+| Para | Qué hace falta | Cómo probarlo |
+|---|---|---|
+| Operar con la app de Cloud Run | solo el link con clave | procesar un mes en modo **ENSAYO** (simulacro 1 de [simulacro.md](simulacro.md)) |
+| Ver el reporte | que quien administra el proyecto de GCP corra `python infra/gcp.py compartir-reporte persona@gmail.com` | abrir el link de `link-reporte` con esa cuenta |
+| Operar con la terminal | gcloud instalado, `gcloud auth login` con una cuenta con acceso al proyecto | `python infra/gcp.py estado` |
+| Correr sin la VM | lo anterior y Python con `requirements.txt` | el procedimiento de "Sin acceso a la VM", más abajo |
+
+Si el proyecto de GCP o la VM no responden el día de la clase, el plan B es correr
+`produccion/procesar.py` en una PC con el estado bajado del bucket ("Sin acceso a la VM"). Conviene
+haberlo probado una vez en modo ensayo, en una máquina que no sea la de quien armó el pipeline.
 
 ## Después de la cursada: dar de baja la app de Cloud Run
 ```

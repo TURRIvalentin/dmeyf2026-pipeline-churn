@@ -13,6 +13,7 @@ import pandas as pd
 
 from . import archivos, paleta
 from .medicion import curvas as calcular_curvas
+from .meses import sumar as sumar_meses
 
 COLOR = paleta.SEMAFORO
 SERIE = paleta.SERIES
@@ -147,6 +148,29 @@ def _curvas(rutas, meses: dict, cfg: dict) -> pd.DataFrame:
         columns=['estrategia', 'fraccion', 'ganancia', 'mes'])
 
 
+def corte_en_sombra(medicion: list[dict], curvas: pd.DataFrame, oficial: str, corte) -> list[dict]:
+    """Cuánto hubiera ganado la oficial con el corte recalibrado, sin cambiar a quién se le envió.
+
+    Para cada mes medido m, se toma la proporción de clientes que mejor anduvo para la oficial en el
+    último mes ya medido al puntuar m: el de m-2 o uno anterior (el target de m-1 todavía no estaba
+    completo). Solo usa información que existía en ese momento, así que es una prueba honesta de la
+    regla "recalibrar el corte cada mes", que hoy no se aplica: el corte sigue siendo el de 2019."""
+    mejores = {r['mes']: r['mejor_corte'] for r in medicion if r['estrategia'] == oficial}
+    reales = {r['mes']: r['ganancia'] for r in medicion if r['estrategia'] == oficial}
+    filas = []
+    for m in sorted(mejores):
+        conocidos = [k for k in mejores if k <= sumar_meses(m, -2)]
+        c = curvas[(curvas.mes == m) & (curvas.estrategia == oficial)]
+        if not conocidos or c.empty:
+            continue
+        de = max(conocidos)
+        f = float(mejores[de])
+        g = int(c.ganancia.to_numpy()[np.abs(c.fraccion.to_numpy() - f).argmin()])
+        filas.append({'mes': m, 'corte_catalogo': corte, 'ganancia_catalogo': int(reales[m]), 'recalibrado_con': de,
+                      'corte_recalibrado': f, 'ganancia_recalibrada': g, 'diferencia': g - int(reales[m])})
+    return filas
+
+
 def _curvas_2019(rutas) -> pd.DataFrame | None:
     """Curvas del paso 03 (validación 201908, media de semillas; test 201910 por estrategia), si están."""
     ruta = rutas.resultados / 'curvas.csv'
@@ -204,7 +228,8 @@ def _rango(meses: list) -> str:
 
 
 def _tabla_estrategias(ultimo: dict, cat: dict, cfg: dict) -> str:
-    """Cómo corrió cada estrategia, en lenguaje de negocio, con las cuatro (también E1 y las que fallaron)."""
+    """Cómo corrió cada estrategia, en lenguaje de negocio, con todas (también E1, las que fallaron y las que
+    no correspondían ese mes)."""
     info, probs, usada = ultimo.get('info_estrategias', {}), ultimo.get('probabilidades', {}), ultimo.get('estrategia')
     fallas = {a['detalle'].split(':', 1)[0]: a['detalle'].split(':', 1)[1].strip()
               for a in ultimo.get('alertas', []) if a.get('codigo') == 'estrategia_fallida' and ':' in a['detalle']}
@@ -234,8 +259,20 @@ def _tabla_estrategias(ultimo: dict, cat: dict, cfg: dict) -> str:
                                      f'{i.get("variables")} variables en pesos)') if i.get('factor') else ''})
         elif n == 'E4':
             fila.update({'Modelo': 'promedio de ' + _e(' + '.join(i.get('promedia', [])) or '—'),
-                         'Detalle': 'respaldo para meses rotos'})
-        if n not in probs:
+                         'Detalle': 'respaldo para meses rotos si E5 no corre'})
+        elif n == 'E5':
+            sin = i.get('sin', [])
+            modelo = {'entrenado': 'reentrenado este mes sin las variables rotas',
+                      'reutilizado': 'reentrenado sin las variables rotas (mes reprocesado)',
+                      'cortado': 'reentreno cortado por tiempo'}.get(str(i.get('origen', '')), 'solo en meses rotos')
+            fila.update({'Modelo': _e(modelo), 'Meses de entrenamiento': _rango(i.get('meses', [])),
+                         'Semillas': len(i.get('semillas', [])) or '', 'Filas de entrenamiento': _miles(i.get('filas')),
+                         'Detalle': _e(f'sin {len(sin)} variables rotas: {", ".join(sin[:6])}'
+                                       + (' ...' if len(sin) > 6 else '')) if sin else ''})
+        if n not in probs and i.get('origen') == 'no aplica':
+            fila['Rol'] = _badge('gris', 'no aplica')
+            fila['Detalle'] = _e(i.get('motivo', ''))
+        elif n not in probs:
             fila['Rol'] = _badge('rojo', 'falló')
             fila['Detalle'] = _e(fallas.get(n, 'no corrió'))
         else:
@@ -354,14 +391,21 @@ def generar(rutas, cfg: dict) -> Path:
             'test_', '').str.replace('validacion_media', 'validación (media de semillas)'),
             'fraccion': largo.fraccion, 'ganancia': largo.ganancia}))
     archivos.guardar_csv(pd.concat(csv_curvas, ignore_index=True), rutas.reporte / 'curvas.csv')
+    oficial = cfg['produccion']['oficial']
+    sombra = corte_en_sombra(medicion, curvas, oficial, (d['catalogo'] or {}).get('corte'))
+    archivos.guardar_csv(pd.DataFrame(sombra, columns=['mes', 'corte_catalogo', 'ganancia_catalogo', 'recalibrado_con',
+                                                       'corte_recalibrado', 'ganancia_recalibrada', 'diferencia']),
+                         rutas.reporte / 'corte_en_sombra.csv')
 
     partes = []
     cat = d['catalogo'] or {}
     reg = d['registro']
     ultimo_mes = ultimo_mes_procesado(reg, lista)
     generado = pd.Timestamp.now('UTC').strftime('%Y-%m-%d %H:%M')
+    respaldo = cfg['produccion']['respaldo']
+    respaldo = ' y después '.join([respaldo] if isinstance(respaldo, str) else respaldo)
     partes.append(f'<h1>Seguimiento del pipeline de churn</h1><p class="n">Catálogo {_e(cat.get("version", "—"))} · '
-                  f'estrategia oficial {_e(cfg["produccion"]["oficial"])} · respaldo {_e(cfg["produccion"]["respaldo"])} · '
+                  f'estrategia oficial {_e(cfg["produccion"]["oficial"])} · respaldo {_e(respaldo)} · '
                   f'último mes procesado {_e(ultimo_mes)} · generado {generado} UTC</p>')
 
     filas, sugerencia = _decision(d, cfg)
@@ -393,6 +437,22 @@ def generar(rutas, cfg: dict) -> Path:
              'Con el mejor corte (mira el resultado)': _millones(r['ganancia_mejor_corte']), 'AUC': _num(r['auc'], 4),
              'BAJA+2 capturadas': f'{r["baja2_capturadas"]} de {r["baja2"]}', 'Envíos': _miles(r['enviados'])}
             for r in medicion]))
+        partes.append(f'<h3>Corte recalibrado (en sombra)</h3><p class="n">No cambia a quién se le envía. Muestra '
+                      f'cuánto hubiera ganado {_e(oficial)} si cada mes enviara a la proporción de clientes que mejor '
+                      'anduvo en el último mes ya medido al puntuarlo (dos meses antes o más), en lugar del corte de '
+                      '2019. Si gana varios meses seguidos, conviene discutir recalibrar el corte.</p>')
+        if sombra:
+            partes.append(_tabla([
+                {'Mes': s['mes'], 'Corte del catálogo': _pct(s['corte_catalogo'], 2),
+                 'Ganancia': _millones(s['ganancia_catalogo']),
+                 'Corte recalibrado': f'{_pct(s["corte_recalibrado"], 2)} (de {s["recalibrado_con"]})',
+                 'Ganancia recalibrada': _millones(s['ganancia_recalibrada']),
+                 'Diferencia': _millones(s['diferencia'])} for s in sombra]))
+            gana = sum(s['diferencia'] > 0 for s in sombra)
+            partes.append(f'<p class="n">Acumulado: {_millones(sum(s["diferencia"] for s in sombra))} '
+                          f'(el recalibrado gana en {gana} de {len(sombra)} meses).</p>')
+        else:
+            partes.append('<p class="n">Hace falta un mes medido de al menos dos meses antes.</p>')
     else:
         partes.append('<p class="n">Todavía no hay meses con el target completo.</p>')
 
@@ -454,7 +514,8 @@ def generar(rutas, cfg: dict) -> Path:
             'Detalle': _e(a['detalle']), 'Qué hizo': _e(a['accion'])} for a in reversed(d['alertas'])]))
     else:
         partes.append('<p class="n">Sin alertas.</p>')
-    partes.append('<p class="n">Datos: series.csv, medicion.csv, curvas.csv y alertas.csv, junto a este archivo.</p>')
+    partes.append('<p class="n">Datos: series.csv, medicion.csv, curvas.csv, corte_en_sombra.csv y alertas.csv, junto '
+                  'a este archivo.</p>')
 
     estilo = ('body{font-family:system-ui,Arial,sans-serif;margin:24px auto;max-width:1100px;padding:0 16px;color:#1f2328}'
               'table{border-collapse:collapse;margin:8px 0 18px;font-size:13px}th,td{border:1px solid #d0d7de;'

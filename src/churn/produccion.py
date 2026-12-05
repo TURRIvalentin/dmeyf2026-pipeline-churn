@@ -20,7 +20,7 @@ from . import archivos, calidad, catalogo, config, drift, fe, lectura, medicion,
     secuencia, target
 from .alertas import Alerta
 from .conjunto import Historia
-from .estrategias import ESTRATEGIAS, Contexto
+from .estrategias import ESTRATEGIAS, Contexto, NoAplica
 from .secuencia import ArchivoRechazado
 
 
@@ -57,6 +57,23 @@ def rotas_conocidas(cat: catalogo.Catalogo, estado: dict) -> dict[int, list[str]
     return out
 
 
+def alertas_lags(mes: int, estado: dict, rotas: dict[int, list[str]], importancia: dict) -> list[Alerta]:
+    """Las variables rotas de un mes roto quedan en NA también como lag de los dos meses siguientes:
+    para el modelo, esas columnas son las de un cliente sin historia. El mes no está roto, pero hay que
+    saberlo al mirar sus scores (por ejemplo, 202007 hereda las 46 variables rotas de 202006)."""
+    out = []
+    for k in fe.ORDENES:
+        m = meses.sumar(mes, -k)
+        if not estado.get(str(m), {}).get('roto') or not rotas.get(m):
+            continue
+        peso = sum(importancia.get(v, 0.0) for v in rotas[m])
+        out.append(Alerta('alerta', 'lags_de_mes_roto',
+                          f'los lags de orden {k} vienen de {m}, un mes roto: {len(rotas[m])} variables quedan en NA '
+                          f'para todos los clientes (esas variables pesan {peso:.1%} del modelo)',
+                          'se puntúa igual; esas columnas cuentan como las de un cliente sin historia'))
+    return out
+
+
 def actualizar_target(mes: int, rutas, estado: dict) -> list[Alerta]:
     """Con el mes t ya en la historia: target completo de t-2 y parcial (solo BAJA+1) de t-1.
     Si t o t-1 llegaron con una cantidad anómala de clientes, el target que depende de ellos no es
@@ -90,9 +107,16 @@ def _referencia_clientes(rutas, estado: dict, mes: int) -> tuple[int | None, int
     return None, None
 
 
+def respaldos(p: dict) -> list[str]:
+    """Estrategias de respaldo para un mes roto, en orden (config: una o una lista)."""
+    r = p['respaldo']
+    return [r] if isinstance(r, str) else list(r)
+
+
 def _elegir(probas: dict, roto: bool, p: dict) -> tuple[str | None, str]:
-    if roto and p['respaldo'] in probas:
-        return p['respaldo'], 'mes roto: estrategia de respaldo'
+    for nombre in respaldos(p) if roto else []:
+        if nombre in probas:
+            return nombre, 'mes roto: estrategia de respaldo'
     if p['oficial'] in probas:
         return p['oficial'], 'oficial'
     for nombre in p['orden_si_falla']:
@@ -172,6 +196,7 @@ def procesar_mes(ruta: Path, mes: int, rutas, cfg: dict) -> dict:
     crono.marca('target')
 
     hist = Historia(rutas.historia, rutas.target, cat.variables, rotas_conocidas(cat, estado))
+    alertas += alertas_lags(mes, estado, hist.rotas, cat.importancia)
     ids, X = hist.matriz(mes)
     previo = hist.mes(meses.sumar(mes, -1))
     sin_historia = ~np.isin(ids, previo.numero_de_cliente.to_numpy()) if previo is not None else np.ones(len(ids), bool)
@@ -200,6 +225,8 @@ def procesar_mes(ruta: Path, mes: int, rutas, cfg: dict) -> dict:
                 x.detalle = f'{nombre}: {x.detalle}'
             alertas += a
             probas[nombre] = pr
+        except NoAplica as e:                    # no corresponde este mes: no es una falla
+            ctx.info[nombre] = {'origen': 'no aplica', 'motivo': str(e)}
         except Exception as e:  # noqa: BLE001 (una estrategia que falla no frena a las demás)
             alertas.append(Alerta('alerta', 'estrategia_fallida', f'{nombre}: {type(e).__name__}: {e}',
                                   'se siguió con las demás estrategias'))
