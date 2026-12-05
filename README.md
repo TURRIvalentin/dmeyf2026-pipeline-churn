@@ -10,7 +10,8 @@ Hay dos pipelines:
 
 ## Operarlo: la app (sin terminal)
 
-**Doble clic en `app.bat`** (la primera vez: `python -m pip install -r requirements-app.txt`). Se abre
+**Doble clic en `app.bat`** (la primera vez: `python -m pip install -r requirements-app.txt`). En Mac o
+Linux, lo mismo es `./app.sh` (la primera vez: `python3 -m pip install -r requirements-app.txt`). Se abre
 en el navegador, en `http://localhost:8501`. Corre solo en esta PC: no se publica.
 
 1. Arriba, **en grande, el modo**: arranca en **ENSAYO** (prefijo `ensayo/`, no toca producción).
