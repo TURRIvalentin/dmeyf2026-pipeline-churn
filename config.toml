@@ -72,15 +72,18 @@ rojo = 0.25
 
 [produccion]
 ultimo_mes_inicial = 201912          # producción arranca después del último mes de la definición
-estrategias = ["E1", "E2", "E3", "E4"]   # se corren en este orden (E4 usa a las anteriores)
+estrategias = ["E1", "E2", "E3", "E4", "E5"]   # se corren en este orden (E4 usa a las anteriores; E5 solo en meses rotos)
 oficial = "E2"                       # define la columna enviar
-respaldo = "E4"                      # se usa cuando el mes está roto
+respaldo = ["E5", "E4"]              # cuando el mes está roto: la primera que haya corrido
 orden_si_falla = ["E2", "E4", "E1", "E3"]
 e2_meses = 10                        # ventana de reentreno: los últimos meses con target completo
 e2_meses_minimos = 6
 e2_semillas = 5                      # se usa si el catálogo no dice otra cosa (paso 02b: semillas_e2)
 e2_minuto_limite = 8                 # si a esta altura no empezó a reentrenar, usa el último modelo E2
 e2_minuto_corte = 10                 # si sigue entrenando a esta altura, se corta y el mes sale sin E2
+# E5 (mes roto): en ese mes E2 usa su modelo anterior y E5 reentrena sin las variables rotas, con la
+# ventana, las semillas y el corte duro de E2 (e2_minuto_corte). Si no empezó a esta altura, no corre.
+e5_minuto_limite = 6
 limite_minutos = 15
 
 [gcp]

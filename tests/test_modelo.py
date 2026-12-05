@@ -80,3 +80,14 @@ def test_escritura_atomica_no_deja_archivos_a_medias(tmp_path):
             raise RuntimeError('corte')
     assert archivos.leer_json(destino) == {'v': 1}
     assert [p.name for p in tmp_path.iterdir()] == ['salida.json']
+
+
+def test_lightgbm_trata_el_na_como_cero_si_la_variable_no_tuvo_na_al_entrenar():
+    """El motivo de E5: pasar a NA una variable rota no la saca del modelo si no tuvo NA al entrenar."""
+    import lightgbm as lgb
+    rng = np.random.default_rng(0)
+    saldo, otra = rng.lognormal(10, 1, 5_000), rng.normal(0, 1, 5_000)     # sin NA al entrenar
+    y = (saldo < np.quantile(saldo, 0.2)).astype(int)
+    m = lgb.train({'objective': 'binary', 'verbosity': -1, 'num_leaves': 8}, lgb.Dataset(np.column_stack([saldo, otra]), y), 30)
+    con_na = m.predict(np.column_stack([np.full(10, np.nan), otra[:10]]))
+    np.testing.assert_array_equal(con_na, m.predict(np.column_stack([np.zeros(10), otra[:10]])))

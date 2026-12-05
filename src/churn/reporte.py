@@ -204,7 +204,8 @@ def _rango(meses: list) -> str:
 
 
 def _tabla_estrategias(ultimo: dict, cat: dict, cfg: dict) -> str:
-    """Cómo corrió cada estrategia, en lenguaje de negocio, con las cuatro (también E1 y las que fallaron)."""
+    """Cómo corrió cada estrategia, en lenguaje de negocio, con todas (también E1, las que fallaron y las que
+    no correspondían ese mes)."""
     info, probs, usada = ultimo.get('info_estrategias', {}), ultimo.get('probabilidades', {}), ultimo.get('estrategia')
     fallas = {a['detalle'].split(':', 1)[0]: a['detalle'].split(':', 1)[1].strip()
               for a in ultimo.get('alertas', []) if a.get('codigo') == 'estrategia_fallida' and ':' in a['detalle']}
@@ -234,8 +235,20 @@ def _tabla_estrategias(ultimo: dict, cat: dict, cfg: dict) -> str:
                                      f'{i.get("variables")} variables en pesos)') if i.get('factor') else ''})
         elif n == 'E4':
             fila.update({'Modelo': 'promedio de ' + _e(' + '.join(i.get('promedia', [])) or '—'),
-                         'Detalle': 'respaldo para meses rotos'})
-        if n not in probs:
+                         'Detalle': 'respaldo para meses rotos si E5 no corre'})
+        elif n == 'E5':
+            sin = i.get('sin', [])
+            modelo = {'entrenado': 'reentrenado este mes sin las variables rotas',
+                      'reutilizado': 'reentrenado sin las variables rotas (mes reprocesado)',
+                      'cortado': 'reentreno cortado por tiempo'}.get(str(i.get('origen', '')), 'solo en meses rotos')
+            fila.update({'Modelo': _e(modelo), 'Meses de entrenamiento': _rango(i.get('meses', [])),
+                         'Semillas': len(i.get('semillas', [])) or '', 'Filas de entrenamiento': _miles(i.get('filas')),
+                         'Detalle': _e(f'sin {len(sin)} variables rotas: {", ".join(sin[:6])}'
+                                       + (' ...' if len(sin) > 6 else '')) if sin else ''})
+        if n not in probs and i.get('origen') == 'no aplica':
+            fila['Rol'] = _badge('gris', 'no aplica')
+            fila['Detalle'] = _e(i.get('motivo', ''))
+        elif n not in probs:
             fila['Rol'] = _badge('rojo', 'falló')
             fila['Detalle'] = _e(fallas.get(n, 'no corrió'))
         else:
@@ -360,8 +373,10 @@ def generar(rutas, cfg: dict) -> Path:
     reg = d['registro']
     ultimo_mes = ultimo_mes_procesado(reg, lista)
     generado = pd.Timestamp.now('UTC').strftime('%Y-%m-%d %H:%M')
+    respaldo = cfg['produccion']['respaldo']
+    respaldo = ' y después '.join([respaldo] if isinstance(respaldo, str) else respaldo)
     partes.append(f'<h1>Seguimiento del pipeline de churn</h1><p class="n">Catálogo {_e(cat.get("version", "—"))} · '
-                  f'estrategia oficial {_e(cfg["produccion"]["oficial"])} · respaldo {_e(cfg["produccion"]["respaldo"])} · '
+                  f'estrategia oficial {_e(cfg["produccion"]["oficial"])} · respaldo {_e(respaldo)} · '
                   f'último mes procesado {_e(ultimo_mes)} · generado {generado} UTC</p>')
 
     filas, sugerencia = _decision(d, cfg)

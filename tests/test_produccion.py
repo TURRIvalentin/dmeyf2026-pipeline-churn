@@ -152,13 +152,15 @@ def test_mes_truncado_usa_respaldo_y_no_se_usa_para_entrenar(mundo):
     escribir(datos[202001].iloc[:300], rutas.input / '202001.csv')
     assert correr(rutas, cfg)[0] == 0
     salida = pd.read_csv(rutas.output / 'churn_202001.csv')
-    assert set(salida.estrategia) == {cfg['produccion']['respaldo']} and len(salida) == 300
+    assert set(salida.estrategia) == {'E4'} and len(salida) == 300   # sin variables rotas, E5 no aplica
     assert salida.observacion.str.contains('datos dudosos').all()
     estado = archivos.leer_json(rutas.estado)
     assert estado['202001']['roto'] and estado['201911']['target_confiable'] is False
     resumen = archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'resumen.json')
     assert resumen['estado'] == 'roto'
     assert 201911 not in resumen['info_estrategias']['E2']['meses']
+    assert resumen['info_estrategias']['E5'] == {'origen': 'no aplica', 'motivo': 'el mes está roto por la cantidad '
+                                                 'de clientes, no por variables rotas'}
 
     escribir(datos[202002], rutas.input / '202002.csv')       # mes sano después del truncado
     assert correr(rutas, cfg)[0] == 0
@@ -177,6 +179,59 @@ def test_variables_rotas_pasan_a_na(mundo):
     assert {'mcuentas_saldo', 'cliente_edad'} <= set(resumen['variables_rotas'])
     codigos = {a['codigo'] for a in resumen['alertas']}
     assert {'separador', 'columnas_faltantes', 'variables_rotas'} <= codigos
+
+
+def test_mes_roto_por_variables_sale_con_e5(mundo):
+    """Un mes roto por variables: E5 reentrena sin ellas y define la lista; E2 usa su modelo anterior
+    (el tiempo de reentreno es de E5). El mes siguiente avisa que sus lags vienen del mes roto."""
+    import lightgbm as lgb
+    rutas, cfg, datos = mundo
+    rutas.input.mkdir()
+    cfg['calidad']['max_importancia_rota'] = 0.0       # cualquier variable rota alcanza para romper el mes
+    escribir(datos[202001], rutas.input / '202001.csv')
+    assert correr(rutas, cfg)[0] == 0
+    r1 = archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'resumen.json')
+    assert r1['info_estrategias']['E5'] == {'origen': 'no aplica', 'motivo': 'el mes no está roto'}
+    assert not any(a['codigo'] == 'estrategia_fallida' for a in r1['alertas'])   # no aplicar no es fallar
+
+    escribir(datos[202002].assign(mcuentas_saldo=0.0), rutas.input / '202002.csv')
+    assert correr(rutas, cfg)[0] == 0
+    salida = pd.read_csv(rutas.output / 'churn_202002.csv')
+    assert set(salida.estrategia) == {'E5'} and 'prob_E5' in salida
+    assert salida.observacion.str.contains('datos dudosos').all()
+    resumen = archivos.leer_json(rutas.produccion / 'meses' / '202002' / 'resumen.json')
+    e5, e2 = resumen['info_estrategias']['E5'], resumen['info_estrategias']['E2']
+    assert resumen['estado'] == 'roto' and e5['origen'] == 'entrenado' and e5['sin'] == ['mcuentas_saldo']
+    assert e2['origen'] == 'modelo de 202001'
+    aviso = next(a for a in resumen['alertas'] if a['codigo'] == 'e2_sin_reentreno')
+    assert aviso['nivel'] == 'info' and 'E5' in aviso['detalle']
+    modelo = lgb.Booster(model_file=str(rutas.produccion / 'modelos_e5' / '202002' / 'lgbm_11.txt'))
+    assert not [c for c in modelo.feature_name() if c.startswith('mcuentas_saldo')]
+    assert len(modelo.feature_name()) == e5['columnas'] == 4 * 5
+    html = (rutas.reporte / 'reporte.html').read_text(encoding='utf-8')
+    assert 'reentrenado este mes sin las variables rotas' in html and 'respaldo E5 y después E4' in html
+
+    escribir(datos[202003], rutas.input / '202003.csv')    # mes sano después del roto
+    assert correr(rutas, cfg)[0] == 0
+    resumen = archivos.leer_json(rutas.produccion / 'meses' / '202003' / 'resumen.json')
+    assert set(pd.read_csv(rutas.output / 'churn_202003.csv').estrategia) == {'E2'}
+    lags = [a for a in resumen['alertas'] if a['codigo'] == 'lags_de_mes_roto']
+    assert len(lags) == 1 and 'orden 1 vienen de 202002' in lags[0]['detalle'] and resumen['estado'] == 'alerta'
+
+
+def test_si_e5_falla_el_mes_roto_sale_con_e4(mundo, monkeypatch):
+    rutas, cfg, datos = mundo
+    rutas.input.mkdir()
+    cfg['calidad']['max_importancia_rota'] = 0.0
+
+    def rota(ctx, previas):
+        raise RuntimeError('falla simulada')
+    monkeypatch.setitem(estrategias.ESTRATEGIAS, 'E5', estrategias.Estrategia('E5', 'rota', rota))
+    escribir(datos[202001].assign(mcuentas_saldo=0.0), rutas.input / '202001.csv')
+    assert correr(rutas, cfg)[0] == 0
+    assert set(pd.read_csv(rutas.output / 'churn_202001.csv').estrategia) == {'E4'}
+    resumen = archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'resumen.json')
+    assert {'estrategia_fallida', 'estrategia_no_oficial'} <= {a['codigo'] for a in resumen['alertas']}
 
 
 def test_falla_de_una_estrategia(mundo, monkeypatch):

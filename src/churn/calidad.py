@@ -4,6 +4,11 @@ Una variable está rota en un mes cuando se comporta como nunca: casi toda en ce
 o constante, cuando habitualmente no lo es. Tratamiento: ese mes la variable pasa a NA, tanto en
 entrenamiento como en producción. Se descartó imputar con el mes anterior del cliente porque
 inventa un delta igual a cero (parece "no cambió nada"), mientras que LightGBM sabe tratar el NA.
+
+Límite del NA: en una variable que no tuvo NA al entrenar, LightGBM trata el NA como un 0 al
+predecir, así que en el valor del mes el NA equivale al cero roto. Sí protege los lags y los deltas,
+que tuvieron NA al entrenar (clientes nuevos). Por eso un mes roto sale con E5 (estrategias.py),
+que reentrena sin las variables rotas.
 """
 import numpy as np
 import pandas as pd

@@ -26,7 +26,7 @@
 |---|---|---|
 | Un solo mes de validación (201908) | deja el máximo de meses para entrenar y un test separado | validar en varios meses: quedan 3 o 4 meses de entrenamiento |
 | Entrenar desde 201901 | usa todos los meses etiquetados. En 201901–02 los lags quedan en NA, como en un cliente nuevo | empezar en 201903 (todos los lags disponibles, 20% menos datos) |
-| Celdas rotas en NA (45 en 2019) | un cero falso es una señal falsa; LightGBM maneja el NA | imputar con el mes anterior: inventa "sin cambios" |
+| Celdas rotas en NA (45 en 2019) | un cero falso es una señal falsa; LightGBM maneja el NA en los lags y deltas (los tuvo al entrenar). En el valor del mes, si la variable nunca tuvo NA al entrenar, LightGBM trata el NA como 0: por eso un mes roto sale con E5, que reentrena sin esas variables | imputar con el mes anterior: inventa "sin cambios" |
 | Target BAJA+1 y BAJA+2 | duplica los positivos; la ganancia se mide solo con BAJA+2 | solo BAJA+2 |
 | Corte como proporción | la base crece (123.916 a 139.555 clientes en 2019) | cantidad fija de envíos |
 | Corte sobre la curva promedio de 5 semillas | el máximo de un solo modelo es ruidoso | corte del mejor intento de la bayesiana |
