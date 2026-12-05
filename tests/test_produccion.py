@@ -283,3 +283,25 @@ def test_error_inesperado_deja_salida_de_emergencia(mundo, monkeypatch):
     assert set(salida.estrategia) == {'E1 (emergencia)'} and salida.enviar.sum() > 0
     assert archivos.leer_json(rutas.registro)['procesados']['202001']['estado'] == 'emergencia'
     assert 'error_inesperado' in (rutas.reporte / 'reporte.html').read_text(encoding='utf-8')
+
+
+def test_corte_en_sombra(mundo):
+    """El corte recalibrado solo usa meses medidos de dos meses antes o más, y no cambia lo enviado."""
+    rutas, cfg, datos = mundo
+    rutas.input.mkdir()
+    for m in meses.rango(202001, 202005):
+        escribir(datos[m], rutas.input / f'{m}.csv')
+        assert correr(rutas, cfg)[0] == 0
+    sombra = pd.read_csv(rutas.reporte / 'corte_en_sombra.csv')
+    assert list(sombra.mes) == [202003] and list(sombra.recalibrado_con) == [202001]   # medidos: 202001 a 202003
+    fila = sombra.iloc[0]
+    mejor = {f['estrategia']: f for f in archivos.leer_json(rutas.produccion / 'meses' / '202001' / 'medicion.json')['filas']}
+    medida = {f['estrategia']: f for f in archivos.leer_json(rutas.produccion / 'meses' / '202003' / 'medicion.json')['filas']}
+    assert fila.corte_recalibrado == mejor['E2']['mejor_corte'] and fila.ganancia_catalogo == medida['E2']['ganancia']
+    curvas = pd.read_csv(rutas.reporte / 'curvas.csv')
+    c = curvas[(curvas.origen == 'produccion') & (curvas.mes == 202003) & (curvas.estrategia == 'E2')]
+    en_f = c.loc[(c.fraccion - fila.corte_recalibrado).abs().idxmin(), 'ganancia']
+    assert fila.ganancia_recalibrada == en_f and fila.diferencia == en_f - fila.ganancia_catalogo
+    html = (rutas.reporte / 'reporte.html').read_text(encoding='utf-8')
+    assert 'Corte recalibrado (en sombra)' in html and '(de 202001)' in html
+    assert pd.read_csv(rutas.output / 'churn_202005.csv').enviar.sum() == round(0.1 * len(datos[202005]))

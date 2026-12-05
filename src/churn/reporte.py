@@ -13,6 +13,7 @@ import pandas as pd
 
 from . import archivos, paleta
 from .medicion import curvas as calcular_curvas
+from .meses import sumar as sumar_meses
 
 COLOR = paleta.SEMAFORO
 SERIE = paleta.SERIES
@@ -145,6 +146,29 @@ def _curvas(rutas, meses: dict, cfg: dict) -> pd.DataFrame:
         partes.append(calcular_curvas(scores, clase, cfg).assign(mes=m))
     return pd.concat(partes, ignore_index=True) if partes else pd.DataFrame(
         columns=['estrategia', 'fraccion', 'ganancia', 'mes'])
+
+
+def corte_en_sombra(medicion: list[dict], curvas: pd.DataFrame, oficial: str, corte) -> list[dict]:
+    """Cuánto hubiera ganado la oficial con el corte recalibrado, sin cambiar a quién se le envió.
+
+    Para cada mes medido m, se toma la proporción de clientes que mejor anduvo para la oficial en el
+    último mes ya medido al puntuar m: el de m-2 o uno anterior (el target de m-1 todavía no estaba
+    completo). Solo usa información que existía en ese momento, así que es una prueba honesta de la
+    regla "recalibrar el corte cada mes", que hoy no se aplica: el corte sigue siendo el de 2019."""
+    mejores = {r['mes']: r['mejor_corte'] for r in medicion if r['estrategia'] == oficial}
+    reales = {r['mes']: r['ganancia'] for r in medicion if r['estrategia'] == oficial}
+    filas = []
+    for m in sorted(mejores):
+        conocidos = [k for k in mejores if k <= sumar_meses(m, -2)]
+        c = curvas[(curvas.mes == m) & (curvas.estrategia == oficial)]
+        if not conocidos or c.empty:
+            continue
+        de = max(conocidos)
+        f = float(mejores[de])
+        g = int(c.ganancia.to_numpy()[np.abs(c.fraccion.to_numpy() - f).argmin()])
+        filas.append({'mes': m, 'corte_catalogo': corte, 'ganancia_catalogo': int(reales[m]), 'recalibrado_con': de,
+                      'corte_recalibrado': f, 'ganancia_recalibrada': g, 'diferencia': g - int(reales[m])})
+    return filas
 
 
 def _curvas_2019(rutas) -> pd.DataFrame | None:
@@ -367,6 +391,11 @@ def generar(rutas, cfg: dict) -> Path:
             'test_', '').str.replace('validacion_media', 'validación (media de semillas)'),
             'fraccion': largo.fraccion, 'ganancia': largo.ganancia}))
     archivos.guardar_csv(pd.concat(csv_curvas, ignore_index=True), rutas.reporte / 'curvas.csv')
+    oficial = cfg['produccion']['oficial']
+    sombra = corte_en_sombra(medicion, curvas, oficial, (d['catalogo'] or {}).get('corte'))
+    archivos.guardar_csv(pd.DataFrame(sombra, columns=['mes', 'corte_catalogo', 'ganancia_catalogo', 'recalibrado_con',
+                                                       'corte_recalibrado', 'ganancia_recalibrada', 'diferencia']),
+                         rutas.reporte / 'corte_en_sombra.csv')
 
     partes = []
     cat = d['catalogo'] or {}
@@ -408,6 +437,22 @@ def generar(rutas, cfg: dict) -> Path:
              'Con el mejor corte (mira el resultado)': _millones(r['ganancia_mejor_corte']), 'AUC': _num(r['auc'], 4),
              'BAJA+2 capturadas': f'{r["baja2_capturadas"]} de {r["baja2"]}', 'Envíos': _miles(r['enviados'])}
             for r in medicion]))
+        partes.append(f'<h3>Corte recalibrado (en sombra)</h3><p class="n">No cambia a quién se le envía. Muestra '
+                      f'cuánto hubiera ganado {_e(oficial)} si cada mes enviara a la proporción de clientes que mejor '
+                      'anduvo en el último mes ya medido al puntuarlo (dos meses antes o más), en lugar del corte de '
+                      '2019. Si gana varios meses seguidos, conviene discutir recalibrar el corte.</p>')
+        if sombra:
+            partes.append(_tabla([
+                {'Mes': s['mes'], 'Corte del catálogo': _pct(s['corte_catalogo'], 2),
+                 'Ganancia': _millones(s['ganancia_catalogo']),
+                 'Corte recalibrado': f'{_pct(s["corte_recalibrado"], 2)} (de {s["recalibrado_con"]})',
+                 'Ganancia recalibrada': _millones(s['ganancia_recalibrada']),
+                 'Diferencia': _millones(s['diferencia'])} for s in sombra]))
+            gana = sum(s['diferencia'] > 0 for s in sombra)
+            partes.append(f'<p class="n">Acumulado: {_millones(sum(s["diferencia"] for s in sombra))} '
+                          f'(el recalibrado gana en {gana} de {len(sombra)} meses).</p>')
+        else:
+            partes.append('<p class="n">Hace falta un mes medido de al menos dos meses antes.</p>')
     else:
         partes.append('<p class="n">Todavía no hay meses con el target completo.</p>')
 
@@ -469,7 +514,8 @@ def generar(rutas, cfg: dict) -> Path:
             'Detalle': _e(a['detalle']), 'Qué hizo': _e(a['accion'])} for a in reversed(d['alertas'])]))
     else:
         partes.append('<p class="n">Sin alertas.</p>')
-    partes.append('<p class="n">Datos: series.csv, medicion.csv, curvas.csv y alertas.csv, junto a este archivo.</p>')
+    partes.append('<p class="n">Datos: series.csv, medicion.csv, curvas.csv, corte_en_sombra.csv y alertas.csv, junto '
+                  'a este archivo.</p>')
 
     estilo = ('body{font-family:system-ui,Arial,sans-serif;margin:24px auto;max-width:1100px;padding:0 16px;color:#1f2328}'
               'table{border-collapse:collapse;margin:8px 0 18px;font-size:13px}th,td{border:1px solid #d0d7de;'

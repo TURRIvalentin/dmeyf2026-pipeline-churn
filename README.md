@@ -179,12 +179,12 @@ marca como procesado cuando la salida y el reporte quedaron escritos.
 ## Reporte de seguimiento
 
 Es un HTML autocontenido, regenerado en cada corrida, con los datos en `series.csv`,
-`medicion.csv` y `alertas.csv`.
+`medicion.csv`, `curvas.csv`, `corte_en_sombra.csv` y `alertas.csv`.
 
 | Sección | Qué muestra |
 |---|---|
 | **Para decidir en dos minutos** | semáforos con criterios explícitos: tiempo, estado del mes, drift de las 20 variables más importantes, distribución de scores contra 201912, AUC real contra el test de 2019 y si la oficial pierde contra alguna alternativa. Termina con una sugerencia (seguir o revisar el catálogo) |
-| **Ganancia real** (llega con dos meses de atraso) | por estrategia y mes: ganancia, porcentaje de la máxima posible, AUC y BAJA+2 capturadas |
+| **Ganancia real** (llega con dos meses de atraso) | por estrategia y mes: ganancia, porcentaje de la máxima posible, AUC y BAJA+2 capturadas. Además, el **corte recalibrado en sombra**: cuánto hubiera ganado la oficial enviando a la proporción que mejor anduvo en el último mes ya medido (dos meses antes o más). No cambia lo enviado: sirve para decidir con datos si conviene recalibrar el corte, que hoy es el de 2019 |
 | **Lo que se sabe el mismo día** | envíos, corte, clientes nuevos, probabilidades, coincidencia entre estrategias, estabilidad de la lista, drift, variables rotas, índice de precios y tiempos |
 | **Alertas** | todas, con lo que hizo el pipeline |
 
