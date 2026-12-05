@@ -22,6 +22,9 @@ salidas_ensayo/
 *credential*
 *credenciales*
 *clave*
+# el script de arranque de la VM solo lee la clave PÚBLICA de host: tiene que estar en el repo para que
+# cualquiera del grupo pueda crear la VM (crear-vm y publicar-clave-host lo usan)
+!infra/publicar_clave_host.sh
 *-key.json
 *key*.json
 *.pem
