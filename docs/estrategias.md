@@ -21,7 +21,9 @@ Por diseño:
    más lejos de su entrenamiento. E2 siempre usa información de dos meses atrás.
 2. **E3 corrige solo los montos.** Un cambio de comportamiento que no sea de precios no lo arregla.
 3. **Se puede medir dentro de 2019**, con el paso 03: modelos con distinta "edad" aplicados a
-   201910. Los números están en `datos/resultados/evaluacion.json` y en el README.
+   201910. Los números están en `datos/resultados/evaluacion.json` y, para citarlos, en
+   `docs/resultados.md` (`python produccion/procesar.py --resultados`). Esa es la evidencia con 2019
+   para defender la elección si se pregunta por el experimento de inflación, que usó 2020 y 2021.
 
 Lo que **no** se puede medir con 2019: cómo se comportan las estrategias con mucha inflación
 acumulada. Dentro de 2019 el modelo envejece pocos meses. E3 queda como alternativa justificada por
