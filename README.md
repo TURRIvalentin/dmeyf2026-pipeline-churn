@@ -5,8 +5,8 @@ archivo del mes en menos de 15 minutos, corre cuatro estrategias, entrega la lis
 (`output/churn_<yyyymm>.csv`) y actualiza un reporte de seguimiento.
 
 - **Ganancia:** +1.072.500 por cada BAJA+2 estimulado y −27.500 por cada estímulo a otro cliente.
-- **Reporte:** hay una [copia estática en `docs/reporte/`](docs/reporte/reporte.html) con sus CSV (GitHub muestra
-  el código: para verlo, bajar el archivo). Se actualiza con `python infra/gcp.py copiar-reporte-al-repo`.
+- **Reporte:** [copia estática del reporte de producción](https://turrivalentin.github.io/dmeyf2026-pipeline-churn/reporte/reporte.html)
+  (GitHub Pages, desde `docs/reporte/`, con sus CSV). Se actualiza con `python infra/gcp.py copiar-reporte-al-repo`.
 - **Estado al 07/12/2026:** último mes procesado en producción, **202006**.
 
 ## Cómo se opera
