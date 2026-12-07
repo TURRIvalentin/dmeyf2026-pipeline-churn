@@ -228,3 +228,21 @@ def test_error_inesperado_deja_salida_de_emergencia(mundo, monkeypatch):
     assert set(salida.estrategia) == {'E1 (emergencia)'} and salida.enviar.sum() > 0
     assert archivos.leer_json(rutas.registro)['procesados']['202001']['estado'] == 'emergencia'
     assert 'error_inesperado' in (rutas.reporte / 'reporte.html').read_text(encoding='utf-8')
+
+
+def test_id_en_notacion_cientifica_sale_como_entero(mundo):
+    """El crudo trae un cliente con el id escrito 4.8e+07: en la salida tiene que ser 48000000, y todos los
+    ids enteros (sin .0 ni notación científica)."""
+    import re
+    rutas, cfg, datos = mundo
+    rutas.input.mkdir()
+    mes = datos[202001].astype({'numero_de_cliente': object})
+    mes.loc[mes.index[0], 'numero_de_cliente'] = '4.8e+07'
+    escribir(mes, rutas.input / '202001.csv')
+    assert '\n4.8e+07,' in (rutas.input / '202001.csv').read_text(encoding='utf-8')
+    assert correr(rutas, cfg)[0] == 0
+    lineas = (rutas.output / 'churn_202001.csv').read_text(encoding='utf-8').splitlines()
+    i = lineas[0].split(',').index('numero_de_cliente')
+    ids = [x.split(',')[i] for x in lineas[1:]]
+    assert len(ids) == len(mes) and '48000000' in ids
+    assert all(re.fullmatch(r'\d+', x) for x in ids)
