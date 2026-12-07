@@ -28,6 +28,7 @@ Uso: python infra/gcp.py <comando> [argumentos]
   Reporte:
     link-reporte             link para abrirlo (pide iniciar sesión con una cuenta autorizada)
     compartir-reporte EMAIL  da acceso de lectura al reporte a una cuenta de Google
+    copiar-reporte-al-repo   copia el reporte de producción a docs/reporte/ (verifica que no haya datos por cliente)
 
   Entorno de ensayo (simulacros; NUNCA toca el estado de producción):
     reiniciar-ensayo         borra ensayo/ y copia ahí el estado de producción actual
@@ -41,6 +42,7 @@ import binascii
 import hashlib
 import json
 import os
+import re
 import secrets
 import tempfile
 import uuid
@@ -574,6 +576,58 @@ def baja_app(a):
     salida('App dada de baja. Las APIs quedan habilitadas (no tienen costo).')
 
 
+# ----------------------------------------------------------------------------- copia del reporte en el repo
+
+ARCHIVOS_REPORTE = ('reporte.html', 'series.csv', 'medicion.csv', 'curvas.csv', 'alertas.csv')
+
+
+def ids_de_clientes(reg: dict | None) -> set[str]:
+    """Todos los numero_de_cliente de las salidas de producción (para verificar que no se filtre ninguno)."""
+    ids = set()
+    for mes in (reg or {}).get('procesados', {}):
+        texto = leer_texto_bucket(f'output/churn_{mes}.csv', False) or ''
+        filas = texto.splitlines()
+        if filas:
+            i = filas[0].split(',').index('numero_de_cliente')
+            ids.update(f.split(',')[i] for f in filas[1:] if f)
+    return ids
+
+
+def datos_de_clientes(carpeta: Path, ids: set[str]) -> list[str]:
+    """Problemas que impiden publicar: una columna por cliente o cualquier número que sea un id real."""
+    problemas = []
+    for ruta in sorted(Path(carpeta).iterdir()):
+        texto = ruta.read_text(encoding='utf-8')
+        if ruta.suffix == '.csv' and 'numero_de_cliente' in texto.splitlines()[0].split(','):
+            problemas.append(f'{ruta.name}: tiene la columna numero_de_cliente')
+        encontrados = sorted(set(re.findall(r'(?<![\d.])\d{5,}(?![\d.])', texto)) & ids)
+        if encontrados:
+            problemas.append(f'{ruta.name}: {len(encontrados)} ids de clientes (p. ej. {encontrados[0]})')
+    return problemas
+
+
+def copiar_reporte_al_repo(_=None):
+    """Copia el reporte de PRODUCCIÓN (raíz del bucket del reporte, nunca ensayo/) a docs/reporte/, solo si no
+    tiene datos por cliente, con una línea arriba que dice que es una copia estática."""
+    tmp = Path(tempfile.mkdtemp())
+    for archivo in ARCHIVOS_REPORTE:
+        gc('storage', 'cp', f'{REPORTE}/{archivo}', str(tmp / archivo))
+    reg = registro(False) or {}
+    problemas = datos_de_clientes(tmp, ids_de_clientes(reg))
+    if problemas:
+        raise SystemExit('No se copia: el reporte tiene datos por cliente:\n  ' + '\n  '.join(problemas))
+    aviso = (f'<p style="padding:8px 12px;border:1px solid #d0d7de;border-radius:8px;background:#f6f8fa">'
+             f'Copia estática al {time.strftime("%d/%m/%Y")}, último mes procesado {reg.get("ultimo_mes", "—")}. '
+             f'El reporte vivo se actualiza en cada corrida.</p>')
+    html = (tmp / 'reporte.html').read_text(encoding='utf-8')
+    (tmp / 'reporte.html').write_text(html.replace('<body>', '<body>' + aviso, 1), encoding='utf-8', newline='\n')
+    destino = RAIZ / 'docs' / 'reporte'
+    destino.mkdir(parents=True, exist_ok=True)
+    for archivo in ARCHIVOS_REPORTE:
+        (destino / archivo).write_bytes((tmp / archivo).read_bytes().replace(b'\r\n', b'\n'))
+    salida(f'Reporte de producción copiado a {destino} (último mes {reg.get("ultimo_mes")}); sin datos por cliente.')
+
+
 def compartir_reporte(a):
     gc('storage', 'buckets', 'add-iam-policy-binding', REPORTE, f'--member=user:{a.email}',
        '--role=roles/storage.objectViewer')
@@ -587,7 +641,8 @@ COMANDOS = {'habilitar-apis': habilitar_apis, 'crear-buckets': crear_buckets,
             'actualizar-codigo': actualizar_codigo, 'ssh': abrir_ssh, 'link-reporte': link_reporte,
             'compartir-reporte': compartir_reporte, 'reiniciar-ensayo': reiniciar_ensayo,
             'borrar-ensayo': borrar_ensayo, 'publicar-clave-host': publicar_clave_host,
-            'deploy-app': deploy_app, 'baja-app': baja_app}
+            'deploy-app': deploy_app, 'baja-app': baja_app,
+            'copiar-reporte-al-repo': copiar_reporte_al_repo}
 CON_ENSAYO = ('subir-input', 'correr', 'bajar-salida', 'link-reporte', 'estado')
 
 if __name__ == '__main__':

@@ -176,3 +176,48 @@ def test_correr_sh_en_ensayo_solo_usa_el_prefijo(tmp_path):
     assert all('--exclude=^(crudo|prueba_corrupta|ensayo)/' in x for x in lineas if 'rsync' in x)
     assert (datos / 'reporte' / 'reporte.html').exists()   # procesó (nada) en la carpeta del ensayo
     shutil.rmtree(datos)
+
+
+def _reporte_falso(monkeypatch, tmp_path, series='mes,estado\n202006,roto\n'):
+    """gcloud falso: el reporte del bucket y una salida de producción con dos clientes."""
+    copiados = []
+    archivos = {'reporte.html': '<html><body><h1>Seguimiento</h1><p>4.276 envíos</p></body></html>',
+                'series.csv': series, 'medicion.csv': 'mes,estrategia,ganancia\n202004,E2,183507500\n',
+                'curvas.csv': 'origen,mes,estrategia,fraccion,ganancia\nproduccion,202004,E2,0.028,183507500\n',
+                'alertas.csv': 'mes,codigo\n202006,variables_rotas\n'}
+    registro = {'ultimo_mes': 202006, 'procesados': {'202006': {'estado': 'roto'}}, 'rechazos': {}}
+
+    def gc(*args, **_):
+        args = list(args)
+        if args[:2] == ['storage', 'cp']:
+            copiados.append(args[2])
+            Path(args[3]).write_text(archivos[args[2].rsplit('/', 1)[1]], encoding='utf-8')
+            return SimpleNamespace(returncode=0, stdout='')
+        if args[:2] == ['storage', 'cat'] and args[2].endswith('registro.json'):
+            return SimpleNamespace(returncode=0, stdout=json.dumps(registro))
+        if args[:2] == ['storage', 'cat'] and args[2].endswith('output/churn_202006.csv'):
+            return SimpleNamespace(returncode=0, stdout='numero_de_cliente,probabilidad\n12159854,0.1\n48000000,0.2\n')
+        return SimpleNamespace(returncode=0, stdout='')
+    monkeypatch.setattr(gcp, 'gc', gc)
+    monkeypatch.setattr(gcp, 'RAIZ', tmp_path)
+    return copiados
+
+
+def test_copiar_reporte_al_repo_solo_produccion_y_agregados(monkeypatch, tmp_path):
+    copiados = _reporte_falso(monkeypatch, tmp_path)
+    gcp.copiar_reporte_al_repo()
+    assert copiados == [f'{gcp.REPORTE}/{a}' for a in gcp.ARCHIVOS_REPORTE]     # producción, nunca ensayo/
+    destino = tmp_path / 'docs' / 'reporte'
+    assert sorted(p.name for p in destino.iterdir()) == sorted(gcp.ARCHIVOS_REPORTE)
+    html = (destino / 'reporte.html').read_text(encoding='utf-8')
+    assert html.startswith('<html><body><p') and 'último mes procesado 202006' in html
+    assert 'El reporte vivo se actualiza en cada corrida.' in html
+
+
+@pytest.mark.parametrize('series, motivo', [('mes,numero_de_cliente\n202006,12159854\n', 'columna'),
+                                            ('mes,detalle\n202006,cliente 48000000\n', 'ids de clientes')])
+def test_copiar_reporte_al_repo_no_copia_datos_de_clientes(monkeypatch, tmp_path, series, motivo):
+    _reporte_falso(monkeypatch, tmp_path, series=series)
+    with pytest.raises(SystemExit, match=motivo):
+        gcp.copiar_reporte_al_repo()
+    assert not (tmp_path / 'docs' / 'reporte').exists()                        # no se copió nada

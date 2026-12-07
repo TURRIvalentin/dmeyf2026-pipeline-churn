@@ -2,10 +2,12 @@
 datos/
 input/
 output/
-reporte/
+/reporte/
 salidas/
 salidas_ensayo/
 *.csv
+# copia del reporte de producción en el repo: solo agregados (lo verifica copiar-reporte-al-repo)
+!docs/reporte/*.csv
 *.csv.gz
 *.parquet
 *.npz

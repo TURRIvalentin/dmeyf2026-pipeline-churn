@@ -1,0 +1,5 @@
+ts,mes,nivel,codigo,detalle,accion
+2026-11-29T18:54:15+00:00,202002,alerta,variables_rotas,"6 variables rotas (0.1% de la importancia del modelo): ['ccajeros_propios_descuentos', 'mcajeros_propios_descuentos', 'ctarjeta_visa_descuentos', 'mtarjeta_visa_descuentos', 'ctarjeta_master_descuentos', 'mtarjeta_master_descuentos']",se pasaron a NA
+2026-11-29T19:04:21+00:00,202004,alerta,variables_rotas,1 variables rotas (0.0% de la importancia del modelo): ['ccajas_depositos'],se pasaron a NA
+2026-11-29T19:15:14+00:00,202006,roto,variables_rotas,"46 variables rotas (17.1% de la importancia del modelo): ['active_quarter', 'internet', 'mrentabilidad', 'mrentabilidad_annual', 'mcomisiones', 'mactivos_margen', 'mpasivos_margen', 'mcuentas_saldo', 'ctarjeta_debito_transacciones', 'mautoservicio', 'ctarjeta_visa_transacciones', 'mtarjeta_visa_consumo', 'ctarjeta_master_transacciones', 'mtarjeta_master_consumo', 'ccajeros_propios_descuentos']",mes roto: estrategia de respaldo y no se usa para reentrenar
+2026-11-29T19:15:14+00:00,202006,roto,estrategia_no_oficial,mes roto: estrategia de respaldo,se usó E4
